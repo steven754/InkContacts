@@ -4,93 +4,107 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>同步设置 · 墨联 InkContacts</title>
-<style>
-body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:2rem auto;max-width:760px;padding:0 1rem;color:#222;line-height:1.6}
-h1{font-size:1.4rem} h2{font-size:1.1rem;margin-top:1.8rem}
-.nav{display:flex;gap:1rem;margin:1rem 0} .nav a{color:#1a5fb4;text-decoration:none}
-.card{border:1px solid #e5e5e5;border-radius:10px;padding:1rem 1.2rem;margin:1rem 0;background:#fafafa}
-.row{display:flex;gap:.8rem;align-items:center;margin:.45rem 0;flex-wrap:wrap}
-.label{color:#888;min-width:6.5rem} .value{font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
-button{cursor:pointer;padding:.15rem .7rem} .muted{color:#888;font-size:.9rem}
-.warn{border-left:4px solid #e0a800;background:#fff8e1;padding:.6rem 1rem;border-radius:0 8px 8px 0}
-.ok{border-left:4px solid #2e9e5b;background:#eaf7ef;padding:.6rem 1rem;border-radius:0 8px 8px 0;margin:1rem 0}
-.err{border-left:4px solid #d33;background:#fdecec;padding:.6rem 1rem;border-radius:0 8px 8px 0;margin:1rem 0}
-form.account label{display:block;margin:.6rem 0 .2rem;color:#555}
-form.account input{width:100%;max-width:320px;padding:.45rem .6rem;border:1px solid #ccc;border-radius:6px;box-sizing:border-box}
-form.account button{margin-top:1rem;padding:.45rem 1.2rem}
-ol li{margin:.3rem 0} code{font-family:ui-monospace,Menlo,Consolas,monospace;background:#eee;padding:0 .3rem;border-radius:4px}
-</style>
+{{template "style" .}}
 </head>
 <body>
-<h1>同步设置</h1>
-<div class="nav">
-  <a href="{{.Base}}/">联系人</a>
-  <strong>同步设置</strong>
-</div>
-<p class="muted">同步由手机/电脑系统自动完成，不需要在这个网页里点按钮。把下面这组信息填进设备的 CardDAV 账户即可。</p>
+<div class="layout">
+{{template "sidebar" .}}
+<main class="main"><div class="wrap">
+  <div class="page-head">
+    <div>
+      <h1>同步设置</h1>
+      <p class="desc">同步由手机/电脑系统自动完成，把下面这组信息填进设备的 CardDAV 账户即可</p>
+    </div>
+  </div>
 
-<div class="card">
-  <div class="row"><span class="label">服务器</span><span class="value" id="server">{{.Server}}</span>
-    <button type="button" data-copy="server">复制</button></div>
-  <div class="row"><span class="label">端口</span><span class="value" id="port">{{.Port}}</span>
-    <button type="button" data-copy="port">复制</button></div>
-  <div class="row"><span class="label">用户名</span><span class="value" id="user">{{.User}}</span>
-    <button type="button" data-copy="user">复制</button></div>
-  <div class="row"><span class="label">密码</span><span>{{if .HasPassword}}你设置的同步密码（可在下方「账号设置」修改；忘记时在飞牛应用设置里重置）{{else}}尚未设置，请在下方「账号设置」里设置后才能用手机同步{{end}}</span></div>
-  <div class="row"><span class="label">完整地址</span><span class="value" id="url">{{.URL}}</span>
-    <button type="button" data-copy="url">复制</button></div>
-  <p class="muted">服务器地址按你当前访问飞牛的地址推导；如果填进手机连不上，把地址换成 NAS 的局域网 IP（如 192.168.1.10）再试。CardDAV 路径由设备自动发现，一般只需填服务器、用户名、密码。</p>
-</div>
+  {{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}
+  {{if .Error}}<div class="notice err">{{.Error}}</div>{{end}}
 
-<div class="card">
-  <div class="row"><span class="label">联系人总数</span><span>{{.Count}} 位</span></div>
-  <div class="row"><span class="label">最近同步</span><span>{{if .LastSync}}{{.LastSync}}{{if .LastDevice}} · 设备 {{.LastDevice}}{{end}}{{else}}本次启动后还没有设备同步过{{end}}</span></div>
-  <p class="muted">最近同步时间只记在内存里，应用重启后清零。</p>
-</div>
+  <div class="section">
+    <h2>同步信息</h2>
+    <div class="card info-card">
+      <div class="info-row"><span class="label">服务器</span><span class="value" id="server">{{.Server}}</span>
+        <button class="btn btn-sm" type="button" data-copy="server">复制</button></div>
+      <div class="info-row"><span class="label">端口</span><span class="value" id="port">{{.Port}}</span>
+        <button class="btn btn-sm" type="button" data-copy="port">复制</button></div>
+      <div class="info-row"><span class="label">用户名</span><span class="value" id="user">{{.User}}</span>
+        <button class="btn btn-sm" type="button" data-copy="user">复制</button></div>
+      <div class="info-row"><span class="label">密码</span><span class="value plain">{{if .HasPassword}}你设置的同步密码（可在下方「账号设置」修改）{{else}}尚未设置，请在下方「账号设置」里设置后才能用手机同步{{end}}</span></div>
+      <div class="info-row"><span class="label">完整地址</span><span class="value" id="url">{{.URL}}</span>
+        <button class="btn btn-sm" type="button" data-copy="url">复制</button></div>
+    </div>
+    <p class="muted" style="margin-top:10px">服务器地址按你当前访问飞牛的地址推导；填进手机连不上时，把地址换成 NAS 的局域网 IP（如 192.168.1.10）再试。CardDAV 路径由设备自动发现，一般只需填服务器、用户名、密码。</p>
+  </div>
 
+  <div class="section">
+    <h2>同步状态</h2>
+    <div class="stat-grid">
+      <div class="card stat"><div class="num">{{.Count}}</div><div class="cap">位联系人</div></div>
+      <div class="card stat">
+        <div class="num" style="font-size:19px;padding-top:7px">{{if .LastSync}}{{.LastSync}}{{else}}尚未同步{{end}}</div>
+        <div class="cap">最近同步{{if .LastDevice}} · {{.LastDevice}}{{end}}（重启后清零）</div>
+      </div>
+    </div>
+  </div>
 
-<h2 id="account">账号设置</h2>
-{{if .Notice}}<div class="ok">{{.Notice}}</div>{{end}}
-{{if .Error}}<div class="err">{{.Error}}</div>{{end}}
-<div class="card">
-<form class="account" method="post" action="{{.Base}}/account">
-  <label>用户名（2-32 位字母、数字、下划线或连字符）</label>
-  <input name="new_username" value="{{.User}}" autocomplete="username" required>
-  {{if .HasPassword}}
-  <label>当前密码（修改前验证）</label>
-  <input type="password" name="current_password" autocomplete="current-password" required>
-  {{end}}
-  <label>新密码（至少 6 位，不改密码留空）</label>
-  <input type="password" name="new_password" autocomplete="new-password">
-  <label>确认新密码</label>
-  <input type="password" name="confirm_password" autocomplete="new-password">
-  <br><button type="submit">保存修改</button>
-</form>
-<p class="muted">用户名和密码可分别改也可一起改。改完后旧账号密码立即失效，iPhone 等设备需用新用户名/新密码重新配置 CardDAV 账户。通讯录数据会随用户名一起迁移，不会丢失。忘记当前密码时，可在飞牛「应用设置」里重置主账号密码。</p>
-</div>
+  <div class="section">
+    <h2>iPhone / iPad</h2>
+    <div class="card steps"><ol>
+      <li>打开「设置 → 通讯录 → 账户 → 添加账户 → 其他 → 添加 CardDAV 账户」。</li>
+      <li>服务器填 <code>{{.Server}}</code>，用户名填 <code>{{.User}}</code>，密码填你的同步密码，描述随意（如「墨联」）。</li>
+      <li>保存后回到通讯录，等待自动同步；之后新增/修改联系人会自动双向同步。</li>
+    </ol></div>
+  </div>
 
-<h2>iPhone / iPad</h2>
-<ol>
-  <li>打开「设置 → 通讯录 → 账户 → 添加账户 → 其他 → 添加 CardDAV 账户」。</li>
-  <li>服务器填 <code>{{.Server}}</code>，用户名填 <code>{{.User}}</code>，密码填你的同步密码，描述随意（如「墨联」）。</li>
-  <li>保存后回到通讯录，等待自动同步；之后新增/修改联系人会自动双向同步。</li>
-</ol>
+  <div class="section">
+    <h2>Android（DAVx⁵）</h2>
+    <div class="card steps"><ol>
+      <li>安装 DAVx⁵，添加账户时选择「用 URL 和用户名登录」。</li>
+      <li>基础 URL 填 <code>{{.URL}}</code>，用户名 <code>{{.User}}</code>，密码同上。</li>
+      <li>勾选要同步的通讯录，允许联系人权限即可。</li>
+    </ol></div>
+  </div>
 
-<h2>Android（DAVx⁵）</h2>
-<ol>
-  <li>安装 DAVx⁵，添加账户时选择「用 URL 和用户名登录」。</li>
-  <li>基础 URL 填 <code>{{.URL}}</code>，用户名 <code>{{.User}}</code>，密码同上。</li>
-  <li>勾选要同步的通讯录，允许联系人权限即可。</li>
-</ol>
+  <div class="section">
+    <h2>Mac</h2>
+    <div class="card steps"><ol>
+      <li>打开「通讯录 → 设置 → 账户 → 添加账户 → 其他通讯录账户」，账户类型选 CardDAV。</li>
+      <li>服务器地址填 <code>{{.Server}}</code>，用户名 <code>{{.User}}</code>，密码同上。</li>
+    </ol></div>
+  </div>
 
-<h2>Mac</h2>
-<ol>
-  <li>打开「通讯录 → 设置 → 账户 → 添加账户 → 其他通讯录账户」，账户类型选 CardDAV。</li>
-  <li>服务器地址填 <code>{{.Server}}</code>，用户名 <code>{{.User}}</code>，密码同上。</li>
-</ol>
+  <div class="notice warn" style="align-items:flex-start">
+    <span><strong>HTTP 提醒：</strong>当前同步走明文 HTTP。iOS 可能提示连接不安全、要求 SSL，甚至拒绝添加；这是已知限制，HTTPS 方案（域名证书/穿透）后续接入。请只在局域网内使用，<strong>不要把同步端口映射到公网</strong>；用内网穿透时选 HTTP 类型并优先带 HTTPS 证书的域名。</span>
+  </div>
 
-<div class="warn">
-  <strong>HTTP 提醒：</strong>当前同步走明文 HTTP。iOS 可能提示连接不安全、要求 SSL，甚至拒绝添加；这是已知限制，HTTPS 方案（域名证书/网关转发）后续版本接入。请只在局域网内使用，<strong>不要把同步端口映射到公网</strong>。
+  <div class="section" id="account">
+    <h2>账号设置</h2>
+    <div class="card account-card">
+      <form method="post" action="{{.Base}}/account">
+        <div class="field">
+          <label>用户名（2-32 位字母、数字、下划线或连字符）</label>
+          <input name="new_username" value="{{.User}}" autocomplete="username" required>
+        </div>
+        {{if .HasPassword}}
+        <div class="field">
+          <label>当前密码（修改前验证）</label>
+          <input type="password" name="current_password" autocomplete="current-password" required>
+        </div>
+        {{end}}
+        <div class="field">
+          <label>新密码（至少 6 位，不改密码留空）</label>
+          <input type="password" name="new_password" autocomplete="new-password">
+        </div>
+        <div class="field">
+          <label>确认新密码</label>
+          <input type="password" name="confirm_password" autocomplete="new-password">
+        </div>
+        <button class="btn btn-primary" type="submit" style="margin-top:6px">保存修改</button>
+      </form>
+      <p class="muted" style="margin:14px 0 0">用户名和密码可分别改也可一起改。改完后旧账号密码立即失效，iPhone 等设备需用新用户名/新密码重新配置 CardDAV 账户。通讯录数据会随用户名一起迁移，不会丢失。忘记当前密码时，可在飞牛「应用设置」里重置主账号密码。</p>
+    </div>
+  </div>
+</div></main>
 </div>
 
 <script>

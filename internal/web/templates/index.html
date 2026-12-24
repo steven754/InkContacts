@@ -3,47 +3,206 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>墨联 · InkContacts</title>
-<style>
-body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:2rem auto;max-width:760px;padding:0 1rem;color:#222}
-h1{font-size:1.4rem} table{width:100%;border-collapse:collapse;margin-top:1rem}
-th,td{text-align:left;padding:.5rem;border-bottom:1px solid #e5e5e5;vertical-align:top}
-.toolbar{display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin:1rem 0}
-button{cursor:pointer} .muted{color:#888;font-size:.9rem}
-.nav{display:flex;gap:1rem;margin:1rem 0} .nav a{color:#1a5fb4;text-decoration:none}
-</style>
+<title>联系人 · 墨联 InkContacts</title>
+{{template "style" .}}
 </head>
 <body>
-<h1>墨联 · InkContacts</h1>
-<p class="muted">用户 {{.User}} · 共 {{len .Contacts}} 位联系人</p>
-<div class="nav">
-  <strong>联系人</strong>
-  <a href="{{.Base}}/sync">同步设置</a>
-</div>
-<div class="toolbar">
-  <form method="post" action="{{.Base}}/import" enctype="multipart/form-data">
-    <input type="file" name="file" accept=".vcf,text/vcard" required>
-    <button type="submit">导入 .vcf</button>
-  </form>
-  <a href="{{.Base}}/export"><button type="button">导出全部 .vcf</button></a>
-</div>
-<table>
-<tr><th>姓名</th><th>电话</th><th>邮箱</th><th></th></tr>
-{{range .Contacts}}
-<tr>
-  <td>{{.FN}}</td>
-  <td>{{range .Tels}}{{.}}<br>{{end}}</td>
-  <td>{{range .Emails}}{{.}}<br>{{end}}</td>
-  <td>
-    <form method="post" action="{{.Base}}/delete" onsubmit="return confirm('删除后进入回收站，确定？')">
-      <input type="hidden" name="uid" value="{{.UID}}">
-      <button type="submit">删除</button>
+<div class="layout">
+{{template "sidebar" .}}
+<main class="main"><div class="wrap">
+  <div class="page-head">
+    <div>
+      <h1>联系人</h1>
+      <p class="desc">共 {{.Count}} 位 · 手机与电脑自动双向同步</p>
+    </div>
+    <button class="btn btn-primary" type="button" onclick="openEditor()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      新建联系人
+    </button>
+  </div>
+
+  <div class="sync-strip">
+    <span class="sync-dot {{if .LastSync}}on{{end}}"></span>
+    {{if .LastSync}}<span>上次同步：<strong>{{.LastSync}}</strong>{{if .LastDevice}} · {{.LastDevice}}{{end}}</span>
+    {{else}}<span>尚未同步，<a href="{{.Base}}/sync">去同步设置把手机通讯录接进来</a></span>{{end}}
+  </div>
+
+  {{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}
+  {{if .Error}}<div class="notice err">{{.Error}}</div>{{end}}
+
+  <div class="toolbar">
+    <div class="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="search" type="search" placeholder="搜索姓名、电话或邮箱…" autocomplete="off">
+    </div>
+    <div class="grow"></div>
+    <form method="post" action="{{.Base}}/import" enctype="multipart/form-data" id="importForm">
+      <input type="file" name="file" id="importFile" accept=".vcf,text/vcard" hidden>
+      <button class="btn" type="button" onclick="document.getElementById('importFile').click()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg>
+        导入
+      </button>
     </form>
-  </td>
-</tr>
-{{else}}
-<tr><td colspan="4" class="muted">暂无联系人。导入一个 .vcf 试试，或去<a href="{{.Base}}/sync">同步设置</a>把手机通讯录同步过来。</td></tr>
-{{end}}
-</table>
+    <a class="btn" href="{{.Base}}/export">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 8 5-5 5 5M12 3v12"/></svg>
+      导出
+    </a>
+  </div>
+
+  {{if .Contacts}}
+  <div class="card contact-list" id="contactList">
+    {{range .Contacts}}
+    <div class="contact" data-search="{{.Search}}">
+      <div class="avatar c{{.Color}}">{{.Initial}}</div>
+      <div class="info">
+        <div class="fn">{{.FN}}{{if .Org}}<span class="org">{{.Org}}</span>{{end}}</div>
+        <div class="meta">
+          {{range .Tels}}<span>{{.}}</span>{{end}}
+          {{range .Emails}}<span>{{.}}</span>{{end}}
+          {{if and (not .Tels) (not .Emails)}}<span>暂无电话与邮箱</span>{{end}}
+        </div>
+      </div>
+      <div class="ops">
+        <button class="icon-btn" type="button" title="编辑" onclick="openEditor('{{.UID}}')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+        </button>
+        <form method="post" action="{{$.Base}}/delete" onsubmit="return confirm('删除「{{.FN}}」？删除后进入回收站，手机端也会同步删除。')">
+          <input type="hidden" name="uid" value="{{.UID}}">
+          <button class="icon-btn danger" type="submit" title="删除">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>
+          </button>
+        </form>
+      </div>
+    </div>
+    {{end}}
+    <div class="no-result" id="noResult">没有匹配的联系人，换个关键词试试。</div>
+  </div>
+  {{else}}
+  <div class="card empty">
+    <svg viewBox="0 0 120 96" fill="none">
+      <rect x="26" y="10" width="68" height="78" rx="8" fill="#fffdf7" stroke="#d8cdb2" stroke-width="2"/>
+      <rect x="26" y="10" width="14" height="78" rx="7" fill="#31465f"/>
+      <circle cx="33" cy="26" r="3" fill="#f6f1e7"/><circle cx="33" cy="49" r="3" fill="#f6f1e7"/><circle cx="33" cy="72" r="3" fill="#f6f1e7"/>
+      <circle cx="67" cy="38" r="10" fill="#e9dcc0"/>
+      <path d="M52 62c3-8 9-12 15-12s12 4 15 12" fill="#e9dcc0"/>
+      <rect x="88" y="66" width="17" height="17" rx="3" fill="#c0392b"/>
+      <text x="96.5" y="79" text-anchor="middle" font-size="11" fill="#fff7ea" font-family="serif" font-weight="bold">联</text>
+    </svg>
+    <h2>通讯录还是空的</h2>
+    <p>把手机通讯录同步过来，或导入一个 .vcf 文件，联系人就会出现在这里。</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="{{.Base}}/sync">去同步设置</a>
+      <button class="btn" type="button" onclick="document.getElementById('importFile').click()">导入 .vcf</button>
+      <button class="btn" type="button" onclick="openEditor()">新建联系人</button>
+    </div>
+  </div>
+  {{end}}
+</div></main>
+</div>
+
+<div class="overlay" id="overlay" onclick="if(event.target===this)closeEditor()">
+  <div class="dialog" role="dialog" aria-modal="true">
+    <div class="dialog-head">
+      <h2 id="dialogTitle">新建联系人</h2>
+      <button class="icon-btn" type="button" onclick="closeEditor()" title="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <form method="post" action="{{.Base}}/contact/save" id="editorForm">
+      <input type="hidden" name="uid" id="f-uid">
+      <div class="field">
+        <label for="f-fn">姓名 *</label>
+        <input name="fn" id="f-fn" required autocomplete="off" placeholder="如：张三">
+      </div>
+      <div class="field">
+        <label>电话</label>
+        <div id="telRows"></div>
+        <button class="add-row" type="button" onclick="addRow('telRows','tel','手机号')">＋ 添加电话</button>
+      </div>
+      <div class="field">
+        <label>邮箱</label>
+        <div id="emailRows"></div>
+        <button class="add-row" type="button" onclick="addRow('emailRows','email','name@example.com')">＋ 添加邮箱</button>
+      </div>
+      <div class="field">
+        <label for="f-org">公司 / 单位</label>
+        <input name="org" id="f-org" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="f-bday">生日</label>
+        <input type="date" name="bday" id="f-bday">
+      </div>
+      <div class="field">
+        <label for="f-note">备注</label>
+        <textarea name="note" id="f-note" rows="3"></textarea>
+      </div>
+      <div class="dialog-foot">
+        <button class="btn btn-ghost" type="button" onclick="closeEditor()">取消</button>
+        <button class="btn btn-primary" type="submit">保存联系人</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+var CONTACTS = {{.ContactsJSON}};
+var byUID = {};
+CONTACTS.forEach(function(c){ byUID[c.uid] = c; });
+
+document.getElementById('importFile').addEventListener('change', function(){
+  if (this.files.length) document.getElementById('importForm').submit();
+});
+
+var searchInput = document.getElementById('search');
+if (searchInput) {
+  searchInput.addEventListener('input', function(){
+    var q = this.value.trim().toLowerCase(), visible = 0;
+    document.querySelectorAll('.contact').forEach(function(el){
+      var show = !q || el.getAttribute('data-search').indexOf(q) >= 0;
+      el.style.display = show ? '' : 'none';
+      if (show) visible++;
+    });
+    var nr = document.getElementById('noResult');
+    if (nr) nr.style.display = visible ? 'none' : 'block';
+  });
+}
+
+function addRow(containerID, name, placeholder, value){
+  var row = document.createElement('div');
+  row.className = 'multi-row';
+  var input = document.createElement('input');
+  input.name = name; input.placeholder = placeholder; input.autocomplete = 'off';
+  if (name === 'email') input.type = 'email';
+  if (name === 'tel') input.type = 'tel';
+  input.value = value || '';
+  var del = document.createElement('button');
+  del.type = 'button'; del.className = 'icon-btn'; del.title = '移除';
+  del.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+  del.onclick = function(){ row.remove(); };
+  row.appendChild(input); row.appendChild(del);
+  document.getElementById(containerID).appendChild(row);
+  return input;
+}
+
+function openEditor(uid){
+  var c = uid ? byUID[uid] : null;
+  document.getElementById('dialogTitle').textContent = c ? '编辑联系人' : '新建联系人';
+  document.getElementById('f-uid').value = c ? c.uid : '';
+  document.getElementById('f-fn').value = c ? c.fn : '';
+  document.getElementById('f-org').value = c ? (c.org || '') : '';
+  document.getElementById('f-bday').value = c ? (c.bday || '') : '';
+  document.getElementById('f-note').value = c ? (c.note || '') : '';
+  document.getElementById('telRows').innerHTML = '';
+  document.getElementById('emailRows').innerHTML = '';
+  var tels = (c && c.tels.length) ? c.tels : [''];
+  var emails = (c && c.emails.length) ? c.emails : [''];
+  tels.forEach(function(v){ addRow('telRows', 'tel', '手机号', v); });
+  emails.forEach(function(v){ addRow('emailRows', 'email', 'name@example.com', v); });
+  document.getElementById('overlay').classList.add('open');
+  setTimeout(function(){ document.getElementById('f-fn').focus(); }, 60);
+}
+function closeEditor(){ document.getElementById('overlay').classList.remove('open'); }
+document.addEventListener('keydown', function(e){ if (e.key === 'Escape') closeEditor(); });
+</script>
 </body>
 </html>

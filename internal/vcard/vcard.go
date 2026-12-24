@@ -9,6 +9,9 @@ type Card struct {
 	FN     string
 	Tels   []string
 	Emails []string
+	Org    string
+	Bday   string // 归一化为 YYYY-MM-DD（可解析时）
+	Note   string
 	Raw    string
 }
 
@@ -53,11 +56,18 @@ func Parse(data string) []Card {
 			case "UID":
 				c.UID = value
 			case "FN":
-				c.FN = value
+				c.FN = unescapeValue(value)
 			case "TEL":
-				c.Tels = append(c.Tels, value)
+				c.Tels = append(c.Tels, unescapeValue(value))
 			case "EMAIL":
-				c.Emails = append(c.Emails, value)
+				c.Emails = append(c.Emails, unescapeValue(value))
+			case "ORG":
+				// ORG 可能是「公司;部门」，展示时拼成一行
+				c.Org = strings.ReplaceAll(unescapeValue(value), ";", " · ")
+			case "BDAY":
+				c.Bday = normalizeBday(value)
+			case "NOTE":
+				c.Note = unescapeValue(value)
 			}
 		}
 		out = append(out, c)
@@ -92,4 +102,22 @@ func splitProp(line string) (name, value string, ok bool) {
 		name = name[dot+1:]
 	}
 	return strings.ToUpper(strings.TrimSpace(name)), strings.TrimSpace(line[idx+1:]), true
+}
+
+// normalizeBday 把 19900102 / 1990-01-02 等写法归一化为 YYYY-MM-DD，无法识别时原样返回。
+func normalizeBday(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) >= 10 && v[4] == '-' && v[7] == '-' {
+		return v[:10]
+	}
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, v)
+	if len(digits) >= 8 {
+		return digits[:4] + "-" + digits[4:6] + "-" + digits[6:8]
+	}
+	return v
 }

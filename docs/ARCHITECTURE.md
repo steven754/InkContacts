@@ -7,7 +7,7 @@ cmd/inkcontacts/     入口：监听 INK_ADDR（默认 :8080），数据目录 I
 internal/store/      文件存储：每用户一目录，联系人 .vcf 文件，删除进回收站
 internal/auth/       设备密码认证：users.json（SHA-256 哈希）+ HTTP Basic Auth
 internal/carddav/    CardDAV 最小实现（iPhone 优先）
-internal/web/        网页管理界面（embed 内嵌 HTML，复用 Basic Auth）
+internal/web/        网页管理界面（embed 内嵌 HTML/CSS/JS，墨联品牌改版：侧边栏布局、联系人卡片、搜索、新建/编辑弹窗）
 internal/vcard/      vCard 解析小工具（FN/TEL/EMAIL/UID，多卡拆分）
 ```
 
@@ -29,7 +29,7 @@ data/
 - CardDAV 服务发现（`/.well-known/carddav` → principal → addressbook-home-set → 默认通讯录）
 - PROPFIND / REPORT（addressbook-query、sync-collection 基础版）/ GET / PUT / DELETE
 - PUT 前置条件校验（If-Match / If-None-Match → 412）
-- 网页：列表、导入 .vcf（多卡）、导出全部、删除进回收站
+- 网页：联系人列表/搜索、新建/编辑（多电话多邮箱、公司、生日、备注；编辑基于原 vCard 保留 UID 与未知字段）、导入 .vcf（多卡）、导出全部、删除进回收站
 - 首次启动自动生成 admin 用户并在日志打印随机初始设备密码
 
 ## 已知限制

@@ -2,9 +2,11 @@
 package web
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
@@ -17,6 +19,9 @@ import (
 	"github.com/steven754/InkContacts/internal/store"
 	"github.com/steven754/InkContacts/internal/vcard"
 )
+
+//go:embed templates/layout.html
+var layoutHTML string
 
 //go:embed templates/index.html
 var indexHTML string
@@ -43,11 +48,11 @@ type Handler struct {
 }
 
 func New(s *store.Store, a *auth.Authenticator) (*Handler, error) {
-	tmpl, err := template.New("index").Parse(indexHTML)
+	tmpl, err := template.New("index").Parse(layoutHTML + indexHTML)
 	if err != nil {
 		return nil, err
 	}
-	syncTmpl, err := template.New("sync").Parse(syncHTML)
+	syncTmpl, err := template.New("sync").Parse(layoutHTML + syncHTML)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +73,7 @@ func (h *Handler) Register(mux *http.ServeMux, prefixes ...string) {
 		mux.HandleFunc("GET "+prefix+"/sync", h.Auth.RequireAuth(h.syncPage))
 		mux.HandleFunc("POST "+prefix+"/account", h.Auth.RequireAuth(h.accountUpdate))
 		mux.HandleFunc("POST "+prefix+"/delete", h.Auth.RequireAuth(h.deleteContact))
+		mux.HandleFunc("POST "+prefix+"/contact/save", h.Auth.RequireAuth(h.saveContact))
 		if prefix != "" {
 			mux.HandleFunc("GET "+prefix, func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, prefix+"/", http.StatusMovedPermanently)
@@ -77,10 +83,16 @@ func (h *Handler) Register(mux *http.ServeMux, prefixes ...string) {
 }
 
 type row struct {
-	UID    string
-	FN     string
-	Tels   []string
-	Emails []string
+	UID     string   `json:"uid"`
+	FN      string   `json:"fn"`
+	Tels    []string `json:"tels"`
+	Emails  []string `json:"emails"`
+	Org     string   `json:"org"`
+	Bday    string   `json:"bday"`
+	Note    string   `json:"note"`
+	Initial string   `json:"-"`
+	Color   int      `json:"-"`
+	Search  string   `json:"-"`
 }
 
 func (h *Handler) currentUser(r *http.Request) string {
@@ -95,7 +107,7 @@ func (h *Handler) currentUser(r *http.Request) string {
 // 网页内链接/表单都拼这个前缀，避免写死根路径导致网关下跳错。
 func basePath(r *http.Request) string {
 	path := strings.TrimSuffix(r.URL.Path, "/")
-	for _, suffix := range []string{"/import", "/export", "/delete", "/sync", "/account"} {
+	for _, suffix := range []string{"/import", "/export", "/delete", "/sync", "/account", "/contact/save"} {
 		path = strings.TrimSuffix(path, suffix)
 	}
 	return path
@@ -110,18 +122,106 @@ func (h *Handler) index(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]row, 0, len(contacts))
 	for _, c := range contacts {
-		rw := row{UID: c.UID, FN: c.UID}
+		rw := row{UID: c.UID, FN: c.UID, Tels: []string{}, Emails: []string{}}
 		if cards := vcard.Parse(string(c.Data)); len(cards) > 0 {
-			if cards[0].FN != "" {
-				rw.FN = cards[0].FN
+			card := cards[0]
+			if card.FN != "" {
+				rw.FN = card.FN
 			}
-			rw.Tels = cards[0].Tels
-			rw.Emails = cards[0].Emails
+			if card.Tels != nil {
+				rw.Tels = card.Tels
+			}
+			if card.Emails != nil {
+				rw.Emails = card.Emails
+			}
+			rw.Org, rw.Bday, rw.Note = card.Org, card.Bday, card.Note
 		}
+		runes := []rune(strings.TrimSpace(rw.FN))
+		if len(runes) > 0 {
+			rw.Initial = strings.ToUpper(string(runes[0]))
+		} else {
+			rw.Initial = "?"
+		}
+		sum := 0
+		for _, ch := range rw.FN {
+			sum += int(ch)
+		}
+		rw.Color = sum % 8
+		rw.Search = strings.ToLower(strings.Join(append([]string{rw.FN, rw.Org},
+			append(rw.Tels, rw.Emails...)...), " "))
 		rows = append(rows, rw)
 	}
+	contactsJSON, _ := json.Marshal(rows)
+	data := map[string]any{
+		"User": user, "Contacts": rows, "Base": basePath(r),
+		"Count": len(rows), "Active": "contacts",
+		"ContactsJSON": template.JS(contactsJSON),
+	}
+	switch r.URL.Query().Get("ok") {
+	case "saved":
+		data["Notice"] = "联系人已保存，手机端会自动同步。"
+	case "deleted":
+		data["Notice"] = "联系人已移入回收站。"
+	case "imported":
+		data["Notice"] = "导入完成。"
+	}
+	if h.Sync != nil {
+		if at, ua, ok := h.Sync.LastSync(user); ok {
+			data["LastSync"] = at.Format("2006-01-02 15:04:05")
+			data["LastDevice"] = ua
+		}
+	}
+	if r.URL.Query().Get("err") == "name" {
+		data["Error"] = "姓名不能为空，未保存。"
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = h.tmpl.Execute(w, map[string]any{"User": user, "Contacts": rows, "Base": basePath(r)})
+	_ = h.tmpl.Execute(w, data)
+}
+
+// saveContact 新建或编辑联系人（uid 为空为新建）。编辑时基于原 vCard 修改，
+// 保留 UID 与未知字段；删除走 deleteContact 进回收站。
+func (h *Handler) saveContact(w http.ResponseWriter, r *http.Request) {
+	user := h.currentUser(r)
+	base := basePath(r)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	fields := vcard.Fields{
+		FN:     strings.TrimSpace(r.FormValue("fn")),
+		Tels:   r.Form["tel"],
+		Emails: r.Form["email"],
+		Org:    r.FormValue("org"),
+		Bday:   r.FormValue("bday"),
+		Note:   r.FormValue("note"),
+	}
+	if fields.FN == "" {
+		http.Redirect(w, r, base+"/?err=name", http.StatusSeeOther)
+		return
+	}
+	uid := sanitizeUID(r.FormValue("uid"))
+	var data string
+	if uid == "" {
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		uid = "ink-" + hex.EncodeToString(b[:])
+		data = vcard.New(uid, fields)
+	} else {
+		existing, err := h.Store.Get(user, uid)
+		if err != nil {
+			http.Error(w, "联系人不存在", http.StatusNotFound)
+			return
+		}
+		data = vcard.Update(string(existing.Data), uid, fields)
+	}
+	if _, err := h.Store.Put(user, uid, []byte(data)); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, base+"/?ok=saved", http.StatusSeeOther)
 }
 
 // importVCF 导入 .vcf 文件（可含多张卡片）；无 UID 的卡片按内容哈希生成 UID。
@@ -149,7 +249,7 @@ func (h *Handler) importVCF(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	http.Redirect(w, r, basePath(r)+"/", http.StatusSeeOther)
+	http.Redirect(w, r, basePath(r)+"/?ok=imported", http.StatusSeeOther)
 }
 
 func (h *Handler) exportVCF(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +280,7 @@ func (h *Handler) deleteContact(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, basePath(r)+"/", http.StatusSeeOther)
+	http.Redirect(w, r, basePath(r)+"/?ok=deleted", http.StatusSeeOther)
 }
 
 func sanitizeUID(uid string) string {
@@ -224,6 +324,7 @@ func (h *Handler) syncPage(w http.ResponseWriter, r *http.Request) {
 		"Port":   port,
 		"URL":    "http://" + server + "/dav/",
 		"Count":  len(contacts),
+		"Active": "sync",
 	}
 	switch r.URL.Query().Get("ok") {
 	case "1":
