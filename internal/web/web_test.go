@@ -205,3 +205,52 @@ func TestContactSaveEditDelete(t *testing.T) {
 		}
 	}
 }
+
+// 计数与列表一致：分组卡不计数、无 FN 显示未命名、空/损坏文件不计数并提示。
+func TestIndexCountMatchesVisibleRows(t *testing.T) {
+	dir := t.TempDir()
+	au, err := auth.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(uid, data string) {
+		if _, err := st.Put("admin", uid, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("normal", "BEGIN:VCARD\r\nUID:normal\r\nFN:张三\r\nTEL:13800000000\r\nEND:VCARD\r\n")
+	put("noname", "BEGIN:VCARD\r\nUID:noname\r\nTEL:13900000000\r\nEND:VCARD\r\n")
+	put("group1", "BEGIN:VCARD\r\nUID:group1\r\nFN:家人\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n")
+	put("empty", "")
+	put("broken", "这不是 vCard")
+	h, err := New(st, au)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, bad, err := h.loadRows("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("可见行应为 2（普通+未命名），实际 %d: %+v", len(rows), rows)
+	}
+	if bad != 2 {
+		t.Fatalf("无法解析应为 2（空+损坏），实际 %d", bad)
+	}
+	foundUnnamed := false
+	for _, r := range rows {
+		if r.FN == "" {
+			t.Fatal("不应出现无姓名的空白行")
+		}
+		if r.FN == "（未命名联系人）" && len(r.Tels) == 1 {
+			foundUnnamed = true
+		}
+	}
+	if !foundUnnamed {
+		t.Fatal("无 FN 联系人应显示未命名并保留电话")
+	}
+}

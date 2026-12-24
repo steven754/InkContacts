@@ -12,6 +12,7 @@ type Card struct {
 	Org    string
 	Bday   string // 归一化为 YYYY-MM-DD（可解析时）
 	Note   string
+	Group  bool // 分组卡（KIND:group / X-ADDRESSBOOKSERVER-KIND:group），不是联系人
 	Raw    string
 }
 
@@ -68,6 +69,10 @@ func Parse(data string) []Card {
 				c.Bday = normalizeBday(value)
 			case "NOTE":
 				c.Note = unescapeValue(value)
+			case "KIND", "X-ADDRESSBOOKSERVER-KIND":
+				if strings.EqualFold(strings.TrimSpace(value), "group") {
+					c.Group = true
+				}
 			}
 		}
 		out = append(out, c)

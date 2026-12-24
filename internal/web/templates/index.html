@@ -29,6 +29,7 @@
 
   {{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}
   {{if .Error}}<div class="notice err">{{.Error}}</div>{{end}}
+  {{if .BadCount}}<div class="notice err">有 {{.BadCount}} 个联系人文件无法解析（空或损坏），未计入列表，详情见应用日志。</div>{{end}}
 
   <div class="toolbar">
     <div class="search">

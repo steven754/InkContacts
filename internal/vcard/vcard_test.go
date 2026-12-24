@@ -21,3 +21,11 @@ func TestParseMulti(t *testing.T) {
 		t.Fatal("raw should be preserved")
 	}
 }
+
+func TestParseGroupCard(t *testing.T) {
+	cards := Parse("BEGIN:VCARD\r\nUID:g1\r\nFN:家人\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n" +
+		"BEGIN:VCARD\r\nUID:u1\r\nFN:张三\r\nKIND:individual\r\nEND:VCARD\r\n")
+	if len(cards) != 2 || !cards[0].Group || cards[1].Group {
+		t.Fatalf("分组卡识别错误: %+v", cards)
+	}
+}

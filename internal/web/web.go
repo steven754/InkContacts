@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -113,29 +114,37 @@ func basePath(r *http.Request) string {
 	return path
 }
 
-func (h *Handler) index(w http.ResponseWriter, r *http.Request) {
-	user := h.currentUser(r)
+// loadRows 把存储中的 .vcf 转成可见联系人行，保证计数与列表严格一致：
+// 分组卡不算联系人；解析不出卡片（空/损坏文件）不计数并记录日志；
+// 无姓名联系人显示「（未命名联系人）」，绝不出现看不见的行。
+func (h *Handler) loadRows(user string) (rows []row, bad int, err error) {
 	contacts, err := h.Store.List(user)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, 0, err
 	}
-	rows := make([]row, 0, len(contacts))
+	rows = make([]row, 0, len(contacts))
 	for _, c := range contacts {
-		rw := row{UID: c.UID, FN: c.UID, Tels: []string{}, Emails: []string{}}
-		if cards := vcard.Parse(string(c.Data)); len(cards) > 0 {
-			card := cards[0]
-			if card.FN != "" {
-				rw.FN = card.FN
-			}
-			if card.Tels != nil {
-				rw.Tels = card.Tels
-			}
-			if card.Emails != nil {
-				rw.Emails = card.Emails
-			}
-			rw.Org, rw.Bday, rw.Note = card.Org, card.Bday, card.Note
+		cards := vcard.Parse(string(c.Data))
+		if len(cards) == 0 {
+			bad++
+			log.Printf("web: 用户 %s 的联系人文件 %s.vcf 无法解析（空或损坏），已跳过", user, c.UID)
+			continue
 		}
+		card := cards[0]
+		if card.Group {
+			continue
+		}
+		rw := row{UID: c.UID, FN: "（未命名联系人）", Tels: []string{}, Emails: []string{}}
+		if strings.TrimSpace(card.FN) != "" {
+			rw.FN = card.FN
+		}
+		if card.Tels != nil {
+			rw.Tels = card.Tels
+		}
+		if card.Emails != nil {
+			rw.Emails = card.Emails
+		}
+		rw.Org, rw.Bday, rw.Note = card.Org, card.Bday, card.Note
 		runes := []rune(strings.TrimSpace(rw.FN))
 		if len(runes) > 0 {
 			rw.Initial = strings.ToUpper(string(runes[0]))
@@ -151,10 +160,20 @@ func (h *Handler) index(w http.ResponseWriter, r *http.Request) {
 			append(rw.Tels, rw.Emails...)...), " "))
 		rows = append(rows, rw)
 	}
+	return rows, bad, nil
+}
+
+func (h *Handler) index(w http.ResponseWriter, r *http.Request) {
+	user := h.currentUser(r)
+	rows, bad, err := h.loadRows(user)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	contactsJSON, _ := json.Marshal(rows)
 	data := map[string]any{
 		"User": user, "Contacts": rows, "Base": basePath(r),
-		"Count": len(rows), "Active": "contacts",
+		"Count": len(rows), "BadCount": bad, "Active": "contacts",
 		"ContactsJSON": template.JS(contactsJSON),
 	}
 	switch r.URL.Query().Get("ok") {
@@ -300,7 +319,7 @@ func sanitizeUID(uid string) string {
 // syncPage 展示同步设置：服务器地址/端口/用户名、设备配置步骤与同步状态。
 func (h *Handler) syncPage(w http.ResponseWriter, r *http.Request) {
 	user := h.currentUser(r)
-	contacts, err := h.Store.List(user)
+	rows, bad, err := h.loadRows(user)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -323,7 +342,8 @@ func (h *Handler) syncPage(w http.ResponseWriter, r *http.Request) {
 		"Server": server,
 		"Port":   port,
 		"URL":    "http://" + server + "/dav/",
-		"Count":  len(contacts),
+		"Count":  len(rows),
+		"BadCount": bad,
 		"Active": "sync",
 	}
 	switch r.URL.Query().Get("ok") {

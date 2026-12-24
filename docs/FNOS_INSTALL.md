@@ -6,8 +6,8 @@
 
 | 你的飞牛设备 | 用这个包 |
 | --- | --- |
-| x86 架构（Intel/AMD 处理器，多数飞牛整机与自组 NAS） | `InkContacts-0.2.0-x86.fpk` |
-| ARM 架构 | `InkContacts-0.2.0-arm.fpk` |
+| x86 架构（Intel/AMD 处理器，多数飞牛整机与自组 NAS） | `InkContacts-0.2.1-x86.fpk` |
+| ARM 架构 | `InkContacts-0.2.1-arm.fpk` |
 
 不确定架构时，在飞牛「系统设置」里看设备信息，或两个都试：架构不对的包会直接安装失败，不会损坏系统。
 
