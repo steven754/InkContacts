@@ -30,6 +30,9 @@ var indexHTML string
 //go:embed templates/sync.html
 var syncHTML string
 
+//go:embed templates/users.html
+var usersHTML string
+
 // SyncInfoProvider 提供最近一次 CardDAV 同步信息（由 carddav.Handler 实现）。
 type SyncInfoProvider interface {
 	LastSync(user string) (time.Time, string, bool)
@@ -44,8 +47,9 @@ type Handler struct {
 	// Sync 提供最近同步时间（可选）。
 	Sync SyncInfoProvider
 
-	tmpl     *template.Template
-	syncTmpl *template.Template
+	tmpl      *template.Template
+	syncTmpl  *template.Template
+	usersTmpl *template.Template
 }
 
 func New(s *store.Store, a *auth.Authenticator) (*Handler, error) {
@@ -57,7 +61,11 @@ func New(s *store.Store, a *auth.Authenticator) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Handler{Store: s, Auth: a, tmpl: tmpl, syncTmpl: syncTmpl}, nil
+	usersTmpl, err := template.New("users").Parse(layoutHTML + usersHTML)
+	if err != nil {
+		return nil, err
+	}
+	return &Handler{Store: s, Auth: a, tmpl: tmpl, syncTmpl: syncTmpl, usersTmpl: usersTmpl}, nil
 }
 
 // Register 把网页路由挂到 mux（/、/import、/export、/delete）。
@@ -75,6 +83,10 @@ func (h *Handler) Register(mux *http.ServeMux, prefixes ...string) {
 		mux.HandleFunc("POST "+prefix+"/account", h.Auth.RequireAuth(h.accountUpdate))
 		mux.HandleFunc("POST "+prefix+"/delete", h.Auth.RequireAuth(h.deleteContact))
 		mux.HandleFunc("POST "+prefix+"/contact/save", h.Auth.RequireAuth(h.saveContact))
+		mux.HandleFunc("GET "+prefix+"/users", h.Auth.RequireAuth(h.requirePrimary(h.usersPage)))
+		mux.HandleFunc("POST "+prefix+"/users/create", h.Auth.RequireAuth(h.requirePrimary(h.userCreate)))
+		mux.HandleFunc("POST "+prefix+"/users/reset", h.Auth.RequireAuth(h.requirePrimary(h.userResetPassword)))
+		mux.HandleFunc("POST "+prefix+"/users/delete", h.Auth.RequireAuth(h.requirePrimary(h.userDelete)))
 		if prefix != "" {
 			mux.HandleFunc("GET "+prefix, func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, prefix+"/", http.StatusMovedPermanently)
@@ -108,7 +120,8 @@ func (h *Handler) currentUser(r *http.Request) string {
 // 网页内链接/表单都拼这个前缀，避免写死根路径导致网关下跳错。
 func basePath(r *http.Request) string {
 	path := strings.TrimSuffix(r.URL.Path, "/")
-	for _, suffix := range []string{"/import", "/export", "/delete", "/sync", "/account", "/contact/save"} {
+	for _, suffix := range []string{"/users/create", "/users/reset", "/users/delete", "/users",
+		"/import", "/export", "/delete", "/sync", "/account", "/contact/save"} {
 		path = strings.TrimSuffix(path, suffix)
 	}
 	return path
@@ -174,6 +187,7 @@ func (h *Handler) index(w http.ResponseWriter, r *http.Request) {
 	data := map[string]any{
 		"User": user, "Contacts": rows, "Base": basePath(r),
 		"Count": len(rows), "BadCount": bad, "Active": "contacts",
+		"IsAdmin":      h.Auth.IsPrimary(user),
 		"ContactsJSON": template.JS(contactsJSON),
 	}
 	switch r.URL.Query().Get("ok") {
@@ -337,14 +351,15 @@ func (h *Handler) syncPage(w http.ResponseWriter, r *http.Request) {
 	}
 	server := host + ":" + port
 	data := map[string]any{
-		"User":   user,
-		"Base":   basePath(r),
-		"Server": server,
-		"Port":   port,
-		"URL":    "http://" + server + "/dav/",
-		"Count":  len(rows),
+		"User":     user,
+		"Base":     basePath(r),
+		"Server":   server,
+		"Port":     port,
+		"URL":      "http://" + server + "/dav/",
+		"Count":    len(rows),
 		"BadCount": bad,
-		"Active": "sync",
+		"Active":   "sync",
+		"IsAdmin":  h.Auth.IsPrimary(user),
 	}
 	switch r.URL.Query().Get("ok") {
 	case "1":
@@ -439,4 +454,198 @@ func (h *Handler) accountUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, base+"/sync?ok=1#account", http.StatusSeeOther)
+}
+
+// --- 用户管理（仅主账号/管理员） ---
+
+// requirePrimary 校验当前用户为主账号；普通用户（网关自动建档、管理员新建、
+// TCP 直连）一律 403，不能查看或操作其他用户。
+func (h *Handler) requirePrimary(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !h.Auth.IsPrimary(h.currentUser(r)) {
+			http.Error(w, "无权访问：用户管理仅主账号可用", http.StatusForbidden)
+			return
+		}
+		next(w, r)
+	}
+}
+
+type userRow struct {
+	ID          string
+	Primary     bool
+	IsSelf      bool
+	HasPassword bool
+	Count       int
+	Created     string
+	LastSync    string
+	Initial     string
+	Color       int
+}
+
+var userErrors = map[string]string{
+	"username": "用户名须为 2-32 位字母、数字、下划线或连字符。",
+	"taken":    "该用户名已被占用，未创建。",
+	"short":    "密码至少 6 位。",
+	"confirm":  "两次输入的密码不一致。",
+	"notfound": "用户不存在，可能已被删除。",
+	"primary":  "不能删除主账号。",
+	"self":     "不能删除自己的账号。",
+	"mismatch": "确认输入的用户名与要删除的用户不一致，未删除。",
+	"server":   "操作失败，请稍后重试或查看应用日志。",
+}
+
+func (h *Handler) usersPage(w http.ResponseWriter, r *http.Request) {
+	user := h.currentUser(r)
+	infos := h.Auth.ListUsers()
+	rows := make([]userRow, 0, len(infos))
+	myCount := 0
+	for _, info := range infos {
+		contacts, _, err := h.loadRows(info.ID)
+		count := 0
+		if err == nil {
+			count = len(contacts)
+		}
+		if info.ID == user {
+			myCount = count
+		}
+		created := "—"
+		if t, err := time.Parse(time.RFC3339, info.CreatedAt); err == nil {
+			created = t.Local().Format("2006-01-02")
+		}
+		ur := userRow{
+			ID: info.ID, Primary: info.Primary, IsSelf: info.ID == user,
+			HasPassword: info.HasPassword, Count: count, Created: created,
+		}
+		if h.Sync != nil {
+			if at, ua, ok := h.Sync.LastSync(info.ID); ok {
+				ur.LastSync = at.Format("2006-01-02 15:04")
+				if ua != "" {
+					ur.LastSync += " · " + ua
+				}
+			}
+		}
+		runes := []rune(info.ID)
+		if len(runes) > 0 {
+			ur.Initial = strings.ToUpper(string(runes[0]))
+		} else {
+			ur.Initial = "?"
+		}
+		sum := 0
+		for _, ch := range info.ID {
+			sum += int(ch)
+		}
+		ur.Color = sum % 8
+		rows = append(rows, ur)
+	}
+	data := map[string]any{
+		"User": user, "Base": basePath(r), "Count": myCount,
+		"Active": "users", "IsAdmin": true, "Users": rows,
+	}
+	switch r.URL.Query().Get("ok") {
+	case "created":
+		name := r.URL.Query().Get("user")
+		data["Notice"] = "账号「" + name + "」已创建。把用户名和你设置的初始密码发给对方，对方在手机添加 CardDAV 账户（服务器地址见「同步设置」页）即可同步；有同名飞牛账号时，登录飞牛打开墨联也会自动进这份通讯录。"
+	case "reset":
+		data["Notice"] = "密码已重置。对方设备需用新密码重新配置 CardDAV 账户后才能继续同步。"
+	case "deleted":
+		data["Notice"] = "用户及其全部联系人数据已删除。"
+	}
+	if msg, ok := userErrors[r.URL.Query().Get("err")]; ok {
+		data["Error"] = msg
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = h.usersTmpl.Execute(w, data)
+}
+
+func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
+	base := basePath(r)
+	fail := func(code string) {
+		http.Redirect(w, r, base+"/users?err="+code, http.StatusSeeOther)
+	}
+	username := strings.TrimSpace(r.FormValue("username"))
+	password := r.FormValue("password")
+	if password != r.FormValue("confirm_password") {
+		fail("confirm")
+		return
+	}
+	if err := h.Auth.CreateUser(username, password); err != nil {
+		switch err {
+		case auth.ErrInvalidUsername:
+			fail("username")
+		case auth.ErrUsernameTaken:
+			fail("taken")
+		case auth.ErrPasswordTooShort:
+			fail("short")
+		default:
+			fail("server")
+		}
+		return
+	}
+	if err := h.Store.EnsureUserDir(username); err != nil {
+		_ = h.Auth.DeleteUser(username) // 回滚账号，避免半成品
+		fail("server")
+		return
+	}
+	http.Redirect(w, r, base+"/users?ok=created&user="+username, http.StatusSeeOther)
+}
+
+func (h *Handler) userResetPassword(w http.ResponseWriter, r *http.Request) {
+	base := basePath(r)
+	fail := func(code string) {
+		http.Redirect(w, r, base+"/users?err="+code, http.StatusSeeOther)
+	}
+	username := strings.TrimSpace(r.FormValue("username"))
+	if err := h.Auth.ResetUserPassword(username, r.FormValue("new_password")); err != nil {
+		switch err {
+		case auth.ErrPasswordTooShort:
+			fail("short")
+		case auth.ErrUserNotFound:
+			fail("notfound")
+		default:
+			fail("server")
+		}
+		return
+	}
+	http.Redirect(w, r, base+"/users?ok=reset", http.StatusSeeOther)
+}
+
+// userDelete 删除用户：二次确认（前端 confirm + 输入用户名），
+// 不能删主账号、不能删自己；账号与全部联系人数据（含回收站）一并清净。
+func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
+	base := basePath(r)
+	fail := func(code string) {
+		http.Redirect(w, r, base+"/users?err="+code, http.StatusSeeOther)
+	}
+	username := strings.TrimSpace(r.FormValue("username"))
+	if username == h.currentUser(r) {
+		fail("self")
+		return
+	}
+	if h.Auth.IsPrimary(username) {
+		fail("primary")
+		return
+	}
+	if strings.TrimSpace(r.FormValue("confirm_username")) != username {
+		fail("mismatch")
+		return
+	}
+	exists := false
+	for _, info := range h.Auth.ListUsers() {
+		if info.ID == username {
+			exists = true
+		}
+	}
+	if !exists {
+		fail("notfound")
+		return
+	}
+	if err := h.Store.DeleteUser(username); err != nil {
+		fail("server")
+		return
+	}
+	if err := h.Auth.DeleteUser(username); err != nil {
+		fail("server")
+		return
+	}
+	http.Redirect(w, r, base+"/users?ok=deleted", http.StatusSeeOther)
 }

@@ -254,3 +254,164 @@ func TestIndexCountMatchesVisibleRows(t *testing.T) {
 		t.Fatal("无 FN 联系人应显示未命名并保留电话")
 	}
 }
+
+// 用户管理：仅主账号可用；管理员建号后新用户可认证且数据隔离；
+// 重置密码、删用户清净、不能删主账号/自己。
+func TestUserManagement(t *testing.T) {
+	dir := t.TempDir()
+	pwFile := filepath.Join(dir, "initial_admin_password")
+	_ = os.WriteFile(pwFile, []byte("admin-secret"), 0o600)
+	au, err := auth.LoadWithInitialPassword(dir, pwFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Put("admin", "a1", []byte("BEGIN:VCARD\r\nUID:a1\r\nFN:管理员联系人\r\nEND:VCARD\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(st, au)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.Register(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	do := func(method, path, user, pass string, form url.Values) (*http.Response, string) {
+		var body io.Reader
+		if form != nil {
+			body = strings.NewReader(form.Encode())
+		}
+		req, _ := http.NewRequest(method, srv.URL+path, body)
+		if form != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		if user != "" {
+			req.SetBasicAuth(user, pass)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, string(data)
+	}
+	// 管理员建号 alice
+	resp, _ := do(http.MethodPost, "/users/create", "admin", "admin-secret", url.Values{
+		"username": {"alice"}, "password": {"alice-pass"}, "confirm_password": {"alice-pass"},
+	})
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "ok=created") {
+		t.Fatalf("建号应成功，Location=%s", loc)
+	}
+	// 重名拒绝
+	resp, _ = do(http.MethodPost, "/users/create", "admin", "admin-secret", url.Values{
+		"username": {"alice"}, "password": {"whatever1"}, "confirm_password": {"whatever1"},
+	})
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "err=taken") {
+		t.Fatalf("重名应拒绝，Location=%s", loc)
+	}
+	// 新用户可 CardDAV/网页认证（Authenticate 即 CardDAV 用的校验）
+	req, _ := http.NewRequest(http.MethodGet, "/dav/", nil)
+	req.SetBasicAuth("alice", "alice-pass")
+	if user, ok := au.Authenticate(req); !ok || user != "alice" {
+		t.Fatal("新建用户应能通过认证")
+	}
+	// 数据隔离：alice 给自己加联系人，互相看不到对方的
+	if _, err := st.Put("alice", "b1", []byte("BEGIN:VCARD\r\nUID:b1\r\nFN:Alice联系人\r\nEND:VCARD\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	_, html := do(http.MethodGet, "/", "alice", "alice-pass", nil)
+	if !strings.Contains(html, "Alice联系人") || strings.Contains(html, "管理员联系人") {
+		t.Fatal("alice 首页应只看到自己的联系人")
+	}
+	if strings.Contains(html, "用户管理") {
+		t.Fatal("普通用户侧边栏不应出现用户管理入口")
+	}
+	_, html = do(http.MethodGet, "/", "admin", "admin-secret", nil)
+	if strings.Contains(html, "Alice联系人") || !strings.Contains(html, "用户管理") {
+		t.Fatal("管理员首页不应看到 alice 联系人，且应有用户管理入口")
+	}
+	// 普通用户越权：看管理页、建号都 403
+	if resp, _ := do(http.MethodGet, "/users", "alice", "alice-pass", nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("普通用户访问 /users 应 403，得到 %d", resp.StatusCode)
+	}
+	if resp, _ := do(http.MethodPost, "/users/create", "alice", "alice-pass", url.Values{
+		"username": {"mallory"}, "password": {"mallory1"}, "confirm_password": {"mallory1"},
+	}); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("普通用户建号应 403，得到 %d", resp.StatusCode)
+	}
+	// 网关普通用户同样 403
+	gmux := http.NewServeMux()
+	h.Register(gmux, "/app/inkcontacts")
+	gsrv := httptest.NewServer(au.GatewayMiddleware(gmux))
+	defer gsrv.Close()
+	greq, _ := http.NewRequest(http.MethodGet, gsrv.URL+"/app/inkcontacts/users", nil)
+	greq.Header.Set("X-Trim-Username", "eve")
+	greq.Header.Set("X-Trim-Userid", "1002")
+	greq.Header.Set("X-Trim-Isadmin", "false")
+	gresp, err := client.Do(greq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gresp.Body.Close()
+	if gresp.StatusCode != http.StatusForbidden {
+		t.Fatalf("网关普通用户访问用户管理应 403，得到 %d", gresp.StatusCode)
+	}
+	// 管理员列表页含 alice 与联系人数量
+	_, html = do(http.MethodGet, "/users", "admin", "admin-secret", nil)
+	for _, want := range []string{"alice", "主账号", "新建账号", "1 位联系人"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("用户管理页缺 %q", want)
+		}
+	}
+	// 重置 alice 密码：旧失效、新可用
+	resp, _ = do(http.MethodPost, "/users/reset", "admin", "admin-secret", url.Values{
+		"username": {"alice"}, "new_password": {"alice-new-pass"},
+	})
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "ok=reset") {
+		t.Fatalf("重置密码应成功，Location=%s", loc)
+	}
+	if au.VerifyPassword("alice", "alice-pass") || !au.VerifyPassword("alice", "alice-new-pass") {
+		t.Fatal("重置后旧密码应失效、新密码应可用")
+	}
+	// 不能删主账号/自己
+	resp, _ = do(http.MethodPost, "/users/delete", "admin", "admin-secret", url.Values{
+		"username": {"admin"}, "confirm_username": {"admin"},
+	})
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "err=self") && !strings.Contains(loc, "err=primary") {
+		t.Fatalf("删主账号/自己应拒绝，Location=%s", loc)
+	}
+	// 确认用户名不一致不删
+	resp, _ = do(http.MethodPost, "/users/delete", "admin", "admin-secret", url.Values{
+		"username": {"alice"}, "confirm_username": {"bob"},
+	})
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "err=mismatch") {
+		t.Fatalf("确认不一致应拒绝，Location=%s", loc)
+	}
+	// 正确删除 alice：账号与数据清净
+	resp, _ = do(http.MethodPost, "/users/delete", "admin", "admin-secret", url.Values{
+		"username": {"alice"}, "confirm_username": {"alice"},
+	})
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "ok=deleted") {
+		t.Fatalf("删用户应成功，Location=%s", loc)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "alice")); !os.IsNotExist(err) {
+		t.Fatal("删除后 alice 数据目录应不存在")
+	}
+	req.SetBasicAuth("alice", "alice-new-pass")
+	if _, ok := au.Authenticate(req); ok {
+		t.Fatal("删除后 alice 不应再能认证")
+	}
+	for _, info := range au.ListUsers() {
+		if info.ID == "alice" {
+			t.Fatal("删除后用户列表不应含 alice")
+		}
+	}
+}

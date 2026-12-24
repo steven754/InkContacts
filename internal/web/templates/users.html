@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>用户管理 · 墨联 InkContacts</title>
+{{template "style" .}}
+<style>
+.user-row{display:flex;align-items:center;gap:16px;padding:15px 20px;border-bottom:1px solid var(--line-2);flex-wrap:wrap}
+.user-row:last-child{border-bottom:none}
+.user-row:hover{background:#fbf7ec}
+.user-row .info{flex:1;min-width:180px}
+.user-row .uid{font-size:16px;font-weight:600;color:var(--ink);display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.badge{font-size:12px;font-weight:600;padding:1px 9px;border-radius:99px;background:#f3e5c3;color:#8a6d1e}
+.badge.self{background:#edf6ee;color:var(--ok)}
+.user-row .meta{color:var(--muted);font-size:13.5px;margin-top:2px}
+.user-row .meta span+span::before{content:"·";margin:0 8px;color:var(--faint)}
+.user-row .ops{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.user-row .ops form{display:flex;gap:8px;align-items:center}
+.user-row .ops input{padding:7px 11px;border:1px solid var(--line);border-radius:9px;background:#fff;outline:none;width:150px}
+.user-row .ops input:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(201,164,92,.18)}
+.btn-danger{color:var(--seal)}
+.btn-danger:hover{background:#f7e3df;border-color:#e8c4bd;color:var(--seal-dark)}
+.create-card{padding:20px 24px}
+.create-grid{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end}
+.create-grid .field{margin-bottom:0;flex:1;min-width:180px}
+</style>
+</head>
+<body>
+<div class="layout">
+{{template "sidebar" .}}
+<main class="main"><div class="wrap">
+  <div class="page-head">
+    <div>
+      <h1>用户管理</h1>
+      <p class="desc">给家人建账号，每人一份独立通讯录，互不可见</p>
+    </div>
+  </div>
+
+  {{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}
+  {{if .Error}}<div class="notice err">{{.Error}}</div>{{end}}
+
+  <div class="section">
+    <h2>新建账号</h2>
+    <div class="card create-card">
+      <form method="post" action="{{.Base}}/users/create">
+        <div class="create-grid">
+          <div class="field">
+            <label>用户名（2-32 位字母、数字、下划线或连字符）</label>
+            <input name="username" autocomplete="off" required placeholder="如 mama">
+          </div>
+          <div class="field">
+            <label>初始密码（至少 6 位）</label>
+            <input type="password" name="password" autocomplete="new-password" required>
+          </div>
+          <div class="field">
+            <label>确认密码</label>
+            <input type="password" name="confirm_password" autocomplete="new-password" required>
+          </div>
+          <button class="btn btn-primary" type="submit">创建账号</button>
+        </div>
+      </form>
+      <p class="muted" style="margin:14px 0 0">创建后把<strong>用户名和初始密码</strong>发给对方：手机上添加 CardDAV 账户时，服务器填「同步设置」页的地址，用户名、密码填这组即可（iPhone/Android/Mac 步骤也在同步设置页）。对方若有同名的飞牛账号，登录飞牛打开墨联会自动进这份通讯录；也可以用这组账号密码直连网页。对方之后可在自己的「同步设置 → 账号设置」里改密码。</p>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>全部用户（{{len .Users}}）</h2>
+    <div class="card contact-list">
+      {{range .Users}}
+      <div class="user-row">
+        <div class="avatar c{{.Color}}">{{.Initial}}</div>
+        <div class="info">
+          <div class="uid">{{.ID}}{{if .Primary}}<span class="badge">主账号 · 管理员</span>{{end}}{{if .IsSelf}}<span class="badge self">你</span>{{end}}</div>
+          <div class="meta">
+            <span>{{.Count}} 位联系人</span>
+            <span>创建于 {{.Created}}</span>
+            <span>{{if .LastSync}}上次同步 {{.LastSync}}{{else}}尚未同步{{end}}</span>
+            {{if not .HasPassword}}<span>未设同步密码</span>{{end}}
+          </div>
+        </div>
+        {{if not .Primary}}
+        <div class="ops">
+          <form method="post" action="{{$.Base}}/users/reset">
+            <input type="hidden" name="username" value="{{.ID}}">
+            <input type="password" name="new_password" placeholder="新密码（至少6位）" autocomplete="new-password" required>
+            <button class="btn btn-sm" type="submit">重置密码</button>
+          </form>
+          <form method="post" action="{{$.Base}}/users/delete" onsubmit="return confirm('确定删除用户 {{.ID}} 吗？其全部联系人与账号将被删除，不可恢复。')">
+            <input type="hidden" name="username" value="{{.ID}}">
+            <input name="confirm_username" placeholder="输入用户名确认" autocomplete="off" required>
+            <button class="btn btn-sm btn-danger" type="submit">删除用户</button>
+          </form>
+        </div>
+        {{else}}
+        <div class="ops"><span class="muted">主账号不可删除，改名/改密在「同步设置」</span></div>
+        {{end}}
+      </div>
+      {{end}}
+    </div>
+    <p class="muted" style="margin-top:10px">重置密码不需对方旧密码，重置后对方设备需用新密码重新配置 CardDAV。删除用户会清掉其全部联系人（含回收站）与账号，不可恢复，请先确认对方已备份。</p>
+  </div>
+</div></main>
+</div>
+</body>
+</html>

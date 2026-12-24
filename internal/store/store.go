@@ -185,6 +185,30 @@ func (s *Store) CTag(user string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// EnsureUserDir 建好用户数据目录（管理员新建账号后立即可用）。
+func (s *Store) EnsureUserDir(user string) error {
+	if err := validate(user, ""); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(s.contactsDir(user), 0o755); err != nil {
+		return err
+	}
+	return os.MkdirAll(s.trashDir(user), 0o755)
+}
+
+// DeleteUser 删除用户全部数据目录（联系人、回收站一并清净，不可恢复）。
+// validate 保证 user 是单一安全目录名，不会删到存储根或上级。
+func (s *Store) DeleteUser(user string) error {
+	if err := validate(user, ""); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return os.RemoveAll(filepath.Join(s.root, user))
+}
+
 // RenameUser 把用户数据目录改名（改用户名时迁移 contacts/trash 等全部数据）。
 // 旧目录不存在时视为无数据，直接建新目录；新目录已存在则报错，避免覆盖。
 func (s *Store) RenameUser(oldUser, newUser string) error {

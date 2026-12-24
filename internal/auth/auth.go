@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Device struct {
@@ -34,8 +35,10 @@ type User struct {
 	ID string `json:"id"`
 	// Primary 标记主账号：飞牛管理员经网关映射到它，应用设置重置密码也重置它。
 	// 改用户名后标记跟随账号，不再写死 admin。旧文件无此字段时取第一个用户。
-	Primary bool     `json:"primary,omitempty"`
-	Devices []Device `json:"devices"`
+	Primary bool `json:"primary,omitempty"`
+	// CreatedAt 是账号创建时间（RFC3339）；旧版 users.json 无此字段，显示为「—」。
+	CreatedAt string   `json:"created_at,omitempty"`
+	Devices   []Device `json:"devices"`
 }
 
 type fileFormat struct {
@@ -46,16 +49,18 @@ type fileFormat struct {
 type Authenticator struct {
 	mu      sync.Mutex
 	users   map[string][]Device
-	order   []string // 用户顺序，保存 users.json 时保持稳定
-	primary string   // 主账号 ID（默认 admin，可改名）
-	path    string   // users.json 路径，网关新用户自动建档时回写
+	created map[string]string // 用户 ID -> 创建时间（RFC3339，可空）
+	order   []string          // 用户顺序，保存 users.json 时保持稳定
+	primary string            // 主账号 ID（默认 admin，可改名）
+	path    string            // users.json 路径，网关新用户自动建档时回写
 }
 
 var (
-	ErrInvalidUsername  = errors.New("用户名须为 2-32 位字母、数字、下划线或连字符")
-	ErrUsernameTaken    = errors.New("该用户名已被占用")
-	ErrUserNotFound     = errors.New("用户不存在")
-	ErrPasswordTooShort = errors.New("密码至少 6 位")
+	ErrInvalidUsername     = errors.New("用户名须为 2-32 位字母、数字、下划线或连字符")
+	ErrUsernameTaken       = errors.New("该用户名已被占用")
+	ErrUserNotFound        = errors.New("用户不存在")
+	ErrPasswordTooShort    = errors.New("密码至少 6 位")
+	ErrCannotDeletePrimary = errors.New("不能删除主账号")
 )
 
 var validUsername = regexp.MustCompile(`^[A-Za-z0-9_-]{2,32}$`)
@@ -159,6 +164,124 @@ func (a *Authenticator) HasPassword(user string) bool {
 	return len(a.users[user]) > 0
 }
 
+// IsPrimary 报告 user 是否为主账号（管理员）。用户管理权限以此为准：
+// 飞牛管理员经网关映射到主账号，TCP 直连时主账号本身登录也是管理员；
+// 普通用户（网关自动建档或管理员新建）都不是主账号，不能管理其他用户。
+func (a *Authenticator) IsPrimary(user string) bool {
+	return user != "" && user == a.PrimaryUser()
+}
+
+// UserInfo 是用户管理页展示用的账号摘要（不含密码哈希）。
+type UserInfo struct {
+	ID          string
+	Primary     bool
+	CreatedAt   string // RFC3339，旧账号可能为空
+	HasPassword bool
+}
+
+// ListUsers 按创建顺序返回全部账号摘要。
+func (a *Authenticator) ListUsers() []UserInfo {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]UserInfo, 0, len(a.order))
+	for _, id := range a.order {
+		out = append(out, UserInfo{
+			ID:          id,
+			Primary:     id == a.primary,
+			CreatedAt:   a.created[id],
+			HasPassword: len(a.users[id]) > 0,
+		})
+	}
+	return out
+}
+
+// CreateUser 新建账号（管理员在用户管理页操作）：用户名格式与改名规则一致，
+// 初始密码至少 6 位。创建后该用户可直接用此账号密码配 CardDAV / 网页登录；
+// 若飞牛里有同名账号，其经网关打开墨联时自动对应到这个账号。
+func (a *Authenticator) CreateUser(id, password string) error {
+	if !ValidUsername(id) {
+		return ErrInvalidUsername
+	}
+	if len([]rune(password)) < 6 {
+		return ErrPasswordTooShort
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, taken := a.users[id]; taken {
+		return ErrUsernameTaken
+	}
+	if a.created == nil {
+		a.created = make(map[string]string)
+	}
+	a.users[id] = []Device{{Name: "initial", PasswordSHA256: HashPassword(password)}}
+	a.created[id] = time.Now().UTC().Format(time.RFC3339)
+	a.order = append(a.order, id)
+	if err := a.saveLocked(); err != nil {
+		delete(a.users, id)
+		delete(a.created, id)
+		a.order = a.order[:len(a.order)-1]
+		return err
+	}
+	return nil
+}
+
+// ResetUserPassword 管理员重置某用户密码（不需旧密码），全部设备密码统一更新。
+func (a *Authenticator) ResetUserPassword(id, password string) error {
+	if len([]rune(password)) < 6 {
+		return ErrPasswordTooShort
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	old, exists := a.users[id]
+	if !exists {
+		return ErrUserNotFound
+	}
+	a.users[id] = []Device{{Name: "initial", PasswordSHA256: HashPassword(password)}}
+	if err := a.saveLocked(); err != nil {
+		a.users[id] = old
+		return err
+	}
+	return nil
+}
+
+// DeleteUser 删除账号（不含数据目录，调用方负责清数据）。主账号不可删。
+func (a *Authenticator) DeleteUser(id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	devices, exists := a.users[id]
+	if !exists {
+		return ErrUserNotFound
+	}
+	if id == a.primary {
+		return ErrCannotDeletePrimary
+	}
+	created := a.created[id]
+	delete(a.users, id)
+	delete(a.created, id)
+	idx := -1
+	for i, x := range a.order {
+		if x == id {
+			idx = i
+			a.order = append(a.order[:i], a.order[i+1:]...)
+			break
+		}
+	}
+	if err := a.saveLocked(); err != nil {
+		a.users[id] = devices
+		if a.created == nil {
+			a.created = make(map[string]string)
+		}
+		a.created[id] = created
+		if idx >= 0 {
+			a.order = append(a.order, "")
+			copy(a.order[idx+1:], a.order[idx:])
+			a.order[idx] = id
+		}
+		return err
+	}
+	return nil
+}
+
 // VerifyPassword 校验某用户的当前密码（改账号密码前的安全验证）。
 func (a *Authenticator) VerifyPassword(user, password string) bool {
 	a.mu.Lock()
@@ -204,8 +327,13 @@ func (a *Authenticator) ChangeCredentials(oldID, newID, newPassword string) erro
 	if newPassword != "" {
 		devices = []Device{{Name: "initial", PasswordSHA256: HashPassword(newPassword)}}
 	}
+	if a.created == nil {
+		a.created = make(map[string]string)
+	}
 	if newID != oldID {
 		delete(a.users, oldID)
+		a.created[newID] = a.created[oldID]
+		delete(a.created, oldID)
 		for i, id := range a.order {
 			if id == oldID {
 				a.order[i] = newID
@@ -219,6 +347,10 @@ func (a *Authenticator) ChangeCredentials(oldID, newID, newPassword string) erro
 	if err := a.saveLocked(); err != nil {
 		delete(a.users, newID)
 		a.users[oldID] = oldDevices
+		if newID != oldID {
+			a.created[oldID] = a.created[newID]
+			delete(a.created, newID)
+		}
 		for i, id := range a.order {
 			if id == newID {
 				a.order[i] = oldID
@@ -238,7 +370,8 @@ func (a *Authenticator) saveLocked() error {
 	}
 	f := fileFormat{}
 	for _, id := range a.order {
-		f.Users = append(f.Users, User{ID: id, Primary: id == a.primary, Devices: a.users[id]})
+		f.Users = append(f.Users, User{ID: id, Primary: id == a.primary,
+			CreatedAt: a.created[id], Devices: a.users[id]})
 	}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -259,6 +392,10 @@ func (a *Authenticator) EnsureUser(id string) {
 		return
 	}
 	a.users[id] = nil
+	if a.created == nil {
+		a.created = make(map[string]string)
+	}
+	a.created[id] = time.Now().UTC().Format(time.RFC3339)
 	a.order = append(a.order, id)
 	if err := a.saveLocked(); err != nil {
 		log.Printf("自动建档用户 %s 失败: %v", id, err)
@@ -266,12 +403,13 @@ func (a *Authenticator) EnsureUser(id string) {
 }
 
 func fromFile(f fileFormat) *Authenticator {
-	a := &Authenticator{users: make(map[string][]Device)}
+	a := &Authenticator{users: make(map[string][]Device), created: make(map[string]string)}
 	for _, u := range f.Users {
 		if _, dup := a.users[u.ID]; !dup {
 			a.order = append(a.order, u.ID)
 		}
 		a.users[u.ID] = u.Devices
+		a.created[u.ID] = u.CreatedAt
 		if u.Primary {
 			a.primary = u.ID
 		}
@@ -301,9 +439,10 @@ func bootstrap(path, initialPasswordFile string) (*Authenticator, error) {
 
 func bootstrapWithPassword(path, password, source string) (*Authenticator, error) {
 	f := fileFormat{Users: []User{{
-		ID:      "admin",
-		Primary: true,
-		Devices: []Device{{Name: "initial", PasswordSHA256: HashPassword(password)}},
+		ID:        "admin",
+		Primary:   true,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		Devices:   []Device{{Name: "initial", PasswordSHA256: HashPassword(password)}},
 	}}}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
