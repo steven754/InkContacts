@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>墨联 · InkContacts</title>
+<style>
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:2rem auto;max-width:760px;padding:0 1rem;color:#222}
+h1{font-size:1.4rem} table{width:100%;border-collapse:collapse;margin-top:1rem}
+th,td{text-align:left;padding:.5rem;border-bottom:1px solid #e5e5e5;vertical-align:top}
+.toolbar{display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin:1rem 0}
+button{cursor:pointer} .muted{color:#888;font-size:.9rem}
+</style>
+</head>
+<body>
+<h1>墨联 · InkContacts</h1>
+<p class="muted">用户 {{.User}} · 共 {{len .Contacts}} 位联系人</p>
+<div class="toolbar">
+  <form method="post" action="/import" enctype="multipart/form-data">
+    <input type="file" name="file" accept=".vcf,text/vcard" required>
+    <button type="submit">导入 .vcf</button>
+  </form>
+  <a href="/export"><button type="button">导出全部 .vcf</button></a>
+</div>
+<table>
+<tr><th>姓名</th><th>电话</th><th>邮箱</th><th></th></tr>
+{{range .Contacts}}
+<tr>
+  <td>{{.FN}}</td>
+  <td>{{range .Tels}}{{.}}<br>{{end}}</td>
+  <td>{{range .Emails}}{{.}}<br>{{end}}</td>
+  <td>
+    <form method="post" action="/delete" onsubmit="return confirm('删除后进入回收站，确定？')">
+      <input type="hidden" name="uid" value="{{.UID}}">
+      <button type="submit">删除</button>
+    </form>
+  </td>
+</tr>
+{{else}}
+<tr><td colspan="4" class="muted">暂无联系人，导入一个 .vcf 试试。</td></tr>
+{{end}}
+</table>
+</body>
+</html>

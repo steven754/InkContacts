@@ -1,0 +1,95 @@
+// Package vcard 提供最小 vCard 解析工具：拆分多张卡片，提取常用字段。
+package vcard
+
+import "strings"
+
+// Card 是一张解析后的 vCard（只提取一期需要的字段，Raw 保留原文）。
+type Card struct {
+	UID    string
+	FN     string
+	Tels   []string
+	Emails []string
+	Raw    string
+}
+
+// Split 把包含多张 vCard 的文本拆成单张卡片原文。
+func Split(data string) []string {
+	var cards []string
+	var cur []string
+	inside := false
+	for _, line := range strings.Split(strings.ReplaceAll(data, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.EqualFold(trimmed, "BEGIN:VCARD"):
+			inside = true
+			cur = []string{"BEGIN:VCARD"}
+		case strings.EqualFold(trimmed, "END:VCARD"):
+			if inside {
+				cur = append(cur, "END:VCARD")
+				cards = append(cards, strings.Join(cur, "\r\n")+"\r\n")
+			}
+			inside = false
+			cur = nil
+		default:
+			if inside {
+				cur = append(cur, line)
+			}
+		}
+	}
+	return cards
+}
+
+// Parse 解析一张或多张 vCard。
+func Parse(data string) []Card {
+	var out []Card
+	for _, raw := range Split(data) {
+		c := Card{Raw: raw}
+		for _, line := range unfold(raw) {
+			name, value, ok := splitProp(line)
+			if !ok {
+				continue
+			}
+			switch name {
+			case "UID":
+				c.UID = value
+			case "FN":
+				c.FN = value
+			case "TEL":
+				c.Tels = append(c.Tels, value)
+			case "EMAIL":
+				c.Emails = append(c.Emails, value)
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// unfold 处理 vCard 折行（以空格/制表符开头的行是上一行的续行）。
+func unfold(raw string) []string {
+	var lines []string
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		if (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")) && len(lines) > 0 {
+			lines[len(lines)-1] += strings.TrimSpace(line)
+			continue
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func splitProp(line string) (name, value string, ok bool) {
+	idx := strings.Index(line, ":")
+	if idx < 0 {
+		return "", "", false
+	}
+	name = line[:idx]
+	if semi := strings.Index(name, ";"); semi >= 0 {
+		name = name[:semi]
+	}
+	// 去掉分组前缀，如 item1.EMAIL
+	if dot := strings.LastIndex(name, "."); dot >= 0 {
+		name = name[dot+1:]
+	}
+	return strings.ToUpper(strings.TrimSpace(name)), strings.TrimSpace(line[idx+1:]), true
+}
