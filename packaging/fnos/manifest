@@ -1,0 +1,12 @@
+appname               = inkcontacts
+version               = 0.1.0
+display_name          = 墨联
+desc                  = 自托管通讯录同步（CardDAV），iPhone/Android/Mac 多设备共用一份通讯录，数据保存在自己的 NAS
+platform              = x86
+source                = thirdparty
+maintainer            = steven754
+distributor           = steven754
+desktop_uidir         = ui
+desktop_applaunchname = inkcontacts.Application
+service_port          = 18080
+checkport             = true
