@@ -16,6 +16,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/steven754/InkContacts/internal/auth"
 	"github.com/steven754/InkContacts/internal/store"
@@ -25,6 +27,31 @@ import (
 type Handler struct {
 	Store *store.Store
 	Auth  *auth.Authenticator
+
+	mu       sync.Mutex
+	lastSync map[string]syncRecord // 每用户最近一次 CardDAV 请求（内存，重启清零）
+}
+
+type syncRecord struct {
+	at        time.Time
+	userAgent string
+}
+
+// LastSync 返回该用户最近一次 CardDAV 请求时间与设备 User-Agent。
+func (h *Handler) LastSync(user string) (time.Time, string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	rec, ok := h.lastSync[user]
+	return rec.at, rec.userAgent, ok
+}
+
+func (h *Handler) recordSync(user, userAgent string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lastSync == nil {
+		h.lastSync = make(map[string]syncRecord)
+	}
+	h.lastSync[user] = syncRecord{at: time.Now(), userAgent: userAgent}
 }
 
 const davHeader = "1, 3, addressbook"
@@ -42,6 +69,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("DAV", davHeader)
+	if r.Method != http.MethodOptions {
+		h.recordSync(user, r.UserAgent())
+	}
 
 	path := r.URL.Path
 	switch {

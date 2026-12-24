@@ -1,7 +1,7 @@
 appname               = inkcontacts
-version               = 0.1.0
+version               = 0.1.2
 display_name          = 墨联
-desc                  = 自托管通讯录同步（CardDAV），iPhone/Android/Mac 多设备共用一份通讯录，数据保存在自己的 NAS。<br><br><b>登录说明</b>：默认管理员账号 <b>admin</b>，密码在<b>安装向导</b>中设置，网页管理界面与 CardDAV 同步共用该密码。<br>忘记密码：可查看应用数据目录的 info.log，或删除 data/users.json 后重启应用重置（新密码会打印在 info.log 中）。
+desc                  = 自托管通讯录同步（CardDAV），iPhone/Android/Mac 多设备共用一份通讯录，数据保存在自己的 NAS。<br><br><b>打开方式</b>：点桌面「墨联」图标在飞牛窗口内打开，经飞牛统一网关同源访问，复用飞牛登录态免输密码（HTTPS 域名下也不白屏）。<br><b>登录说明</b>：CardDAV 同步与直连网页的管理员账号为 <b>admin</b>，密码在<b>安装向导</b>中设置；覆盖升级或忘记密码时，在<b>应用设置</b>里填写「新管理员密码」重置，重启应用生效。<br><b>卸载</b>：卸载向导可选择保留数据（默认，重装可恢复）或删除全部通讯录与账号（不可恢复）。
 platform              = x86
 source                = thirdparty
 maintainer            = steven754

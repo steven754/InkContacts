@@ -1,0 +1,27 @@
+[
+  {
+    "stepTitle": "卸载墨联",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_delete_data",
+        "label": "应用数据处理",
+        "initValue": "keep",
+        "options": [
+          {
+            "label": "保留数据（通讯录与账号保留，重装可恢复）",
+            "value": "keep"
+          },
+          {
+            "label": "删除数据（删除全部通讯录与账号，不可恢复）",
+            "value": "delete"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "默认保留数据。选择删除数据将清除全部联系人、回收站与账号密码，无法恢复，请先在网页界面导出 .vcf 备份。"
+      }
+    ]
+  }
+]

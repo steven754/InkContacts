@@ -1,2 +1,25 @@
 #!/bin/bash
+# 卸载回调：仅当用户在卸载向导明确选择「删除数据」时，
+# 才删除应用自己的 var 目录内容；默认保留，重装可恢复。
+if [ "${wizard_delete_data:-keep}" != "delete" ]; then
+    exit 0
+fi
+
+# 路径校验防误删：TRIM_PKGVAR 必须非空、是绝对路径、且路径中包含应用名 inkcontacts，
+# 并且不是根目录或过浅的目录。任一不满足就什么都不删。
+var_dir="${TRIM_PKGVAR:-}"
+case "$var_dir" in
+    /*/inkcontacts|/*/inkcontacts/) ;;
+    *) exit 0 ;;
+esac
+# 去掉尾部斜杠后再次确认深度（至少 /a/b/inkcontacts）
+trimmed="${var_dir%/}"
+case "$trimmed" in
+    /*/*/*) ;;
+    *) exit 0 ;;
+esac
+if [ -d "$trimmed" ]; then
+    # 只删 var 目录里面的内容（data/、port.conf、info.log、app.pid 等），不删目录本身
+    find "$trimmed" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+fi
 exit 0

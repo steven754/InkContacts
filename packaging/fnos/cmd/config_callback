@@ -1,5 +1,5 @@
 #!/bin/bash
-# 保存向导填写的端口到 var 目录，cmd/main 启动时读取
+# 应用设置保存回调：端口 + 可选的管理员密码重置
 mkdir -p "${TRIM_PKGVAR}"
 port="${wizard_port:-38471}"
 case "$port" in
@@ -9,4 +9,11 @@ if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
     port=38471
 fi
 printf "%s\n" "$port" > "${TRIM_PKGVAR}/port.conf"
+
+# 重置管理员密码：填了才写，服务下次启动时强制更新 admin 密码哈希并删除明文。
+# 留空不修改。注意与安装向导 initial_admin_password 语义不同（那个仅首次生效）。
+if [ -n "${wizard_admin_password:-}" ]; then
+    ( umask 077; printf "%s" "${wizard_admin_password}" > "${TRIM_PKGVAR}/reset_admin_password" )
+    chmod 600 "${TRIM_PKGVAR}/reset_admin_password"
+fi
 exit 0

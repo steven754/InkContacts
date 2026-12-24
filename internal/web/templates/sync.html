@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>同步设置 · 墨联 InkContacts</title>
+<style>
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:2rem auto;max-width:760px;padding:0 1rem;color:#222;line-height:1.6}
+h1{font-size:1.4rem} h2{font-size:1.1rem;margin-top:1.8rem}
+.nav{display:flex;gap:1rem;margin:1rem 0} .nav a{color:#1a5fb4;text-decoration:none}
+.card{border:1px solid #e5e5e5;border-radius:10px;padding:1rem 1.2rem;margin:1rem 0;background:#fafafa}
+.row{display:flex;gap:.8rem;align-items:center;margin:.45rem 0;flex-wrap:wrap}
+.label{color:#888;min-width:6.5rem} .value{font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+button{cursor:pointer;padding:.15rem .7rem} .muted{color:#888;font-size:.9rem}
+.warn{border-left:4px solid #e0a800;background:#fff8e1;padding:.6rem 1rem;border-radius:0 8px 8px 0}
+ol li{margin:.3rem 0} code{font-family:ui-monospace,Menlo,Consolas,monospace;background:#eee;padding:0 .3rem;border-radius:4px}
+</style>
+</head>
+<body>
+<h1>同步设置</h1>
+<div class="nav">
+  <a href="{{.Base}}/">联系人</a>
+  <strong>同步设置</strong>
+</div>
+<p class="muted">同步由手机/电脑系统自动完成，不需要在这个网页里点按钮。把下面这组信息填进设备的 CardDAV 账户即可。</p>
+
+<div class="card">
+  <div class="row"><span class="label">服务器</span><span class="value" id="server">{{.Server}}</span>
+    <button type="button" data-copy="server">复制</button></div>
+  <div class="row"><span class="label">端口</span><span class="value" id="port">{{.Port}}</span>
+    <button type="button" data-copy="port">复制</button></div>
+  <div class="row"><span class="label">用户名</span><span class="value" id="user">{{.User}}</span>
+    <button type="button" data-copy="user">复制</button></div>
+  <div class="row"><span class="label">密码</span><span>安装向导中设置的管理员密码（覆盖升级用户可在应用设置里重置）</span></div>
+  <div class="row"><span class="label">完整地址</span><span class="value" id="url">{{.URL}}</span>
+    <button type="button" data-copy="url">复制</button></div>
+  <p class="muted">服务器地址按你当前访问飞牛的地址推导；如果填进手机连不上，把地址换成 NAS 的局域网 IP（如 192.168.1.10）再试。CardDAV 路径由设备自动发现，一般只需填服务器、用户名、密码。</p>
+</div>
+
+<div class="card">
+  <div class="row"><span class="label">联系人总数</span><span>{{.Count}} 位</span></div>
+  <div class="row"><span class="label">最近同步</span><span>{{if .LastSync}}{{.LastSync}}{{if .LastDevice}} · 设备 {{.LastDevice}}{{end}}{{else}}本次启动后还没有设备同步过{{end}}</span></div>
+  <p class="muted">最近同步时间只记在内存里，应用重启后清零。</p>
+</div>
+
+<h2>iPhone / iPad</h2>
+<ol>
+  <li>打开「设置 → 通讯录 → 账户 → 添加账户 → 其他 → 添加 CardDAV 账户」。</li>
+  <li>服务器填 <code>{{.Server}}</code>，用户名填 <code>{{.User}}</code>，密码填安装时设置的管理员密码，描述随意（如「墨联」）。</li>
+  <li>保存后回到通讯录，等待自动同步；之后新增/修改联系人会自动双向同步。</li>
+</ol>
+
+<h2>Android（DAVx⁵）</h2>
+<ol>
+  <li>安装 DAVx⁵，添加账户时选择「用 URL 和用户名登录」。</li>
+  <li>基础 URL 填 <code>{{.URL}}</code>，用户名 <code>{{.User}}</code>，密码同上。</li>
+  <li>勾选要同步的通讯录，允许联系人权限即可。</li>
+</ol>
+
+<h2>Mac</h2>
+<ol>
+  <li>打开「通讯录 → 设置 → 账户 → 添加账户 → 其他通讯录账户」，账户类型选 CardDAV。</li>
+  <li>服务器地址填 <code>{{.Server}}</code>，用户名 <code>{{.User}}</code>，密码同上。</li>
+</ol>
+
+<div class="warn">
+  <strong>HTTP 提醒：</strong>当前同步走明文 HTTP。iOS 可能提示连接不安全、要求 SSL，甚至拒绝添加；这是已知限制，HTTPS 方案（域名证书/网关转发）后续版本接入。请只在局域网内使用，<strong>不要把同步端口映射到公网</strong>。
+</div>
+
+<script>
+document.querySelectorAll("[data-copy]").forEach(function(btn){
+  btn.addEventListener("click", function(){
+    var el = document.getElementById(btn.getAttribute("data-copy"));
+    var text = el.textContent.trim();
+    function done(){ btn.textContent = "已复制"; setTimeout(function(){ btn.textContent = "复制"; }, 1500); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function(){ selectText(el); });
+    } else { selectText(el); }
+  });
+});
+function selectText(el){
+  var range = document.createRange();
+  range.selectNodeContents(el);
+  var sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+</script>
+</body>
+</html>

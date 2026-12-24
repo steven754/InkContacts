@@ -1,5 +1,25 @@
 [
   {
+    "stepTitle": "重置管理员密码",
+    "items": [
+      {
+        "type": "password",
+        "field": "wizard_admin_password",
+        "label": "新管理员密码（留空不修改）",
+        "rules": [
+          {
+            "pattern": "^$|^.{6,}$",
+            "message": "密码至少 6 位，或留空不修改"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "账号为 admin。填入新密码并保存后，重启应用生效（网页与 CardDAV 共用）。覆盖升级后忘记旧密码、或旧版随机密码不知道时，在这里重置。留空则不修改。"
+      }
+    ]
+  },
+  {
     "stepTitle": "服务端口",
     "items": [
       {
