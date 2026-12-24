@@ -4,7 +4,8 @@
 //
 //	{"users":[{"id":"admin","devices":[{"name":"iPhone","password_sha256":"<hex>"}]}]}
 //
-// 首次启动若无 users.json，自动生成 admin 用户并在日志打印随机初始设备密码。
+// 首次启动若无 users.json，自动生成 admin 用户：优先用安装向导设置的初始密码
+// （initial_admin_password 明文文件，用后删除），否则生成随机密码并打印到日志。
 package auth
 
 import (
@@ -17,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type Device struct {
@@ -44,13 +46,23 @@ func HashPassword(password string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Load 从 dataDir/users.json 读取用户表；文件不存在时生成 admin 并打印初始密码。
+// Load 从 dataDir/users.json 读取用户表；文件不存在时生成 admin。
+// 初始密码优先取 dataDir/initial_admin_password（安装向导写入，用后删除），
+// 没有则生成随机密码打印到日志。
 func Load(dataDir string) (*Authenticator, error) {
+	return LoadWithInitialPassword(dataDir, filepath.Join(dataDir, "initial_admin_password"))
+}
+
+// LoadWithInitialPassword 同 Load，但初始密码明文文件路径可指定
+// （飞牛 FPK 中该文件在应用 var 目录，不在 data 目录）。
+func LoadWithInitialPassword(dataDir, initialPasswordFile string) (*Authenticator, error) {
 	path := filepath.Join(dataDir, "users.json")
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return bootstrap(path)
+		return bootstrap(path, initialPasswordFile)
 	}
+	// users.json 已存在时清掉可能残留的明文初始密码文件
+	_ = os.Remove(initialPasswordFile)
 	if err != nil {
 		return nil, err
 	}
@@ -69,10 +81,14 @@ func fromFile(f fileFormat) *Authenticator {
 	return a
 }
 
-func bootstrap(path string) (*Authenticator, error) {
-	password, err := randomPassword(16)
-	if err != nil {
-		return nil, err
+func bootstrap(path, initialPasswordFile string) (*Authenticator, error) {
+	password, fromWizard := readInitialPassword(initialPasswordFile)
+	if !fromWizard {
+		var err error
+		password, err = randomPassword(16)
+		if err != nil {
+			return nil, err
+		}
 	}
 	f := fileFormat{Users: []User{{
 		ID:      "admin",
@@ -88,8 +104,29 @@ func bootstrap(path string) (*Authenticator, error) {
 	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
 		return nil, err
 	}
-	log.Printf("首次启动：已生成示例用户 admin，初始设备密码为 %s （请尽快在 users.json 中更换）", password)
+	if fromWizard {
+		_ = os.Remove(initialPasswordFile)
+		log.Printf("首次启动：已生成管理员用户 admin，密码为安装向导中设置的密码")
+	} else {
+		log.Printf("首次启动：已生成示例用户 admin，初始设备密码为 %s （请尽快在 users.json 中更换）", password)
+	}
 	return fromFile(f), nil
+}
+
+// readInitialPassword 读取安装向导写入的明文初始密码；文件不存在或为空返回 false。
+func readInitialPassword(file string) (string, bool) {
+	if file == "" {
+		return "", false
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return "", false
+	}
+	password := strings.TrimRight(string(data), "\r\n")
+	if password == "" {
+		return "", false
+	}
+	return password, true
 }
 
 func randomPassword(n int) (string, error) {

@@ -1,1 +1,1 @@
-{".url":{"inkcontacts.Application":{"allUsers":false,"icon":"images/icon_{0}.png","port":"${wizard_port}","protocol":"http","title":"墨联","type":"url","url":"/"}}}
+{".url": {"inkcontacts.Application": {"allUsers": false, "icon": "images/icon_{0}.png", "port": "${wizard_port}", "protocol": "http", "title": "墨联", "type": "iframe", "url": "/"}}}

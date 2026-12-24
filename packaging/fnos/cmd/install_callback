@@ -9,4 +9,10 @@ if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
     port=38471
 fi
 printf "%s\n" "$port" > "${TRIM_PKGVAR}/port.conf"
+
+# 保存安装向导设置的管理员密码，服务首次启动时读取并删除明文文件
+if [ -n "${wizard_admin_password:-}" ]; then
+    ( umask 077; printf "%s" "${wizard_admin_password}" > "${TRIM_PKGVAR}/initial_admin_password" )
+    chmod 600 "${TRIM_PKGVAR}/initial_admin_password"
+fi
 exit 0

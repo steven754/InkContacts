@@ -4,6 +4,7 @@
 //
 //	INK_ADDR  监听地址，默认 :8080
 //	INK_DATA  数据目录，默认 ./data
+//	INK_INITIAL_PASSWORD_FILE  安装向导写入的 admin 初始密码明文文件（可选，用后删除）
 package main
 
 import (
@@ -25,7 +26,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化存储失败: %v", err)
 	}
-	au, err := auth.Load(dataDir)
+	au, err := auth.LoadWithInitialPassword(dataDir, envOr("INK_INITIAL_PASSWORD_FILE", dataDir+"/initial_admin_password"))
 	if err != nil {
 		log.Fatalf("加载用户表失败: %v", err)
 	}

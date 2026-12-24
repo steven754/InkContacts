@@ -20,7 +20,7 @@ esac
 if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
     PORT="38471"
 fi
-CMD="INK_ADDR=:${PORT} INK_DATA='${DATA_DIR}' exec '${TRIM_APPDEST}/inkcontacts'"
+CMD="INK_ADDR=:${PORT} INK_DATA='${DATA_DIR}' INK_INITIAL_PASSWORD_FILE='${TRIM_PKGVAR}/initial_admin_password' exec '${TRIM_APPDEST}/inkcontacts'"
 
 log_msg() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
