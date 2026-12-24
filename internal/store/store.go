@@ -184,3 +184,30 @@ func (s *Store) CTag(user string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
+
+// RenameUser 把用户数据目录改名（改用户名时迁移 contacts/trash 等全部数据）。
+// 旧目录不存在时视为无数据，直接建新目录；新目录已存在则报错，避免覆盖。
+func (s *Store) RenameUser(oldUser, newUser string) error {
+	if err := validate(oldUser, ""); err != nil {
+		return err
+	}
+	if err := validate(newUser, ""); err != nil {
+		return err
+	}
+	if oldUser == newUser {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := filepath.Join(s.root, oldUser)
+	dst := filepath.Join(s.root, newUser)
+	if _, err := os.Stat(dst); err == nil {
+		return fmt.Errorf("目标用户目录已存在: %s", newUser)
+	}
+	if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+		return os.MkdirAll(filepath.Join(dst, "contacts"), 0o755)
+	} else if err != nil {
+		return err
+	}
+	return os.Rename(src, dst)
+}

@@ -5,7 +5,7 @@
       {
         "type": "password",
         "field": "wizard_admin_password",
-        "label": "管理员密码（账号 admin）",
+        "label": "管理员密码（默认账号 admin，可在应用内修改）",
         "rules": [
           {
             "required": true,
@@ -23,7 +23,7 @@
       },
       {
         "type": "tips",
-        "helpText": "默认管理员账号为 admin，这里设置的密码用于网页管理界面和 CardDAV（iPhone 通讯录同步）登录，请记住它。忘记密码时可查看应用数据目录的 info.log，或删除 data/users.json 后重启应用重置。"
+        "helpText": "默认账号为 admin（安装后可在应用内修改用户名），这里设置的密码用于网页管理界面和 CardDAV（iPhone 通讯录同步）登录，请记住它。忘记密码时可查看应用数据目录的 info.log，或删除 data/users.json 后重启应用重置。"
       }
     ]
   },

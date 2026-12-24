@@ -66,6 +66,7 @@ func (h *Handler) Register(mux *http.ServeMux, prefixes ...string) {
 		mux.HandleFunc("POST "+prefix+"/import", h.Auth.RequireAuth(h.importVCF))
 		mux.HandleFunc("GET "+prefix+"/export", h.Auth.RequireAuth(h.exportVCF))
 		mux.HandleFunc("GET "+prefix+"/sync", h.Auth.RequireAuth(h.syncPage))
+		mux.HandleFunc("POST "+prefix+"/account", h.Auth.RequireAuth(h.accountUpdate))
 		mux.HandleFunc("POST "+prefix+"/delete", h.Auth.RequireAuth(h.deleteContact))
 		if prefix != "" {
 			mux.HandleFunc("GET "+prefix, func(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +95,7 @@ func (h *Handler) currentUser(r *http.Request) string {
 // 网页内链接/表单都拼这个前缀，避免写死根路径导致网关下跳错。
 func basePath(r *http.Request) string {
 	path := strings.TrimSuffix(r.URL.Path, "/")
-	for _, suffix := range []string{"/import", "/export", "/delete", "/sync"} {
+	for _, suffix := range []string{"/import", "/export", "/delete", "/sync", "/account"} {
 		path = strings.TrimSuffix(path, suffix)
 	}
 	return path
@@ -224,6 +225,14 @@ func (h *Handler) syncPage(w http.ResponseWriter, r *http.Request) {
 		"URL":    "http://" + server + "/dav/",
 		"Count":  len(contacts),
 	}
+	switch r.URL.Query().Get("ok") {
+	case "1":
+		data["Notice"] = "账号已更新。iPhone 等设备需用新用户名/新密码重新配置 CardDAV 账户后才能继续同步。"
+	}
+	if msg, ok := accountErrors[r.URL.Query().Get("err")]; ok {
+		data["Error"] = msg
+	}
+	data["HasPassword"] = h.Auth.HasPassword(user)
 	if h.Sync != nil {
 		if at, ua, ok := h.Sync.LastSync(user); ok {
 			data["LastSync"] = at.Format("2006-01-02 15:04:05")
@@ -232,4 +241,81 @@ func (h *Handler) syncPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = h.syncTmpl.Execute(w, data)
+}
+
+var accountErrors = map[string]string{
+	"current":  "当前密码不正确，未做任何修改。",
+	"username": "用户名须为 2-32 位字母、数字、下划线或连字符。",
+	"taken":    "该用户名已被占用，未做任何修改。",
+	"short":    "新密码至少 6 位。",
+	"confirm":  "两次输入的新密码不一致。",
+	"noop":     "用户名未变且未填写新密码，没有需要修改的内容。",
+	"server":   "修改失败，请稍后重试或查看应用日志。",
+}
+
+// accountUpdate 修改当前用户的用户名和/或同步密码。
+// 安全要求：改之前必须验证当前密码（网关免密入口防飞牛账号被借用时改掉同步密码，
+// TCP Basic Auth 入口同样要求）。尚无同步密码的网关自动建档用户可直接设置。
+func (h *Handler) accountUpdate(w http.ResponseWriter, r *http.Request) {
+	user := h.currentUser(r)
+	base := basePath(r)
+	fail := func(code string) {
+		http.Redirect(w, r, base+"/sync?err="+code+"#account", http.StatusSeeOther)
+	}
+	current := r.FormValue("current_password")
+	newName := strings.TrimSpace(r.FormValue("new_username"))
+	newPassword := r.FormValue("new_password")
+	confirm := r.FormValue("confirm_password")
+	if newName == "" {
+		newName = user
+	}
+	if h.Auth.HasPassword(user) {
+		if !h.Auth.VerifyPassword(user, current) {
+			fail("current")
+			return
+		}
+	}
+	if !auth.ValidUsername(newName) {
+		fail("username")
+		return
+	}
+	if newPassword != "" {
+		if len([]rune(newPassword)) < 6 {
+			fail("short")
+			return
+		}
+		if newPassword != confirm {
+			fail("confirm")
+			return
+		}
+	}
+	if newName == user && newPassword == "" {
+		fail("noop")
+		return
+	}
+	renamed := false
+	if newName != user {
+		if err := h.Store.RenameUser(user, newName); err != nil {
+			fail("taken")
+			return
+		}
+		renamed = true
+	}
+	if err := h.Auth.ChangeCredentials(user, newName, newPassword); err != nil {
+		if renamed {
+			_ = h.Store.RenameUser(newName, user) // 回滚数据目录
+		}
+		switch err {
+		case auth.ErrUsernameTaken:
+			fail("taken")
+		case auth.ErrInvalidUsername:
+			fail("username")
+		case auth.ErrPasswordTooShort:
+			fail("short")
+		default:
+			fail("server")
+		}
+		return
+	}
+	http.Redirect(w, r, base+"/sync?ok=1#account", http.StatusSeeOther)
 }

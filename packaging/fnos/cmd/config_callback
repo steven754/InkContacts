@@ -10,7 +10,7 @@ if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
 fi
 printf "%s\n" "$port" > "${TRIM_PKGVAR}/port.conf"
 
-# 重置管理员密码：填了才写，服务下次启动时强制更新 admin 密码哈希并删除明文。
+# 重置主账号密码：填了才写，服务下次启动时强制更新主账号（默认 admin，可改名）密码哈希并删除明文。
 # 留空不修改。注意与安装向导 initial_admin_password 语义不同（那个仅首次生效）。
 if [ -n "${wizard_admin_password:-}" ]; then
     ( umask 077; printf "%s" "${wizard_admin_password}" > "${TRIM_PKGVAR}/reset_admin_password" )

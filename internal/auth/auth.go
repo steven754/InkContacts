@@ -15,6 +15,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -30,7 +31,10 @@ type Device struct {
 }
 
 type User struct {
-	ID      string   `json:"id"`
+	ID string `json:"id"`
+	// Primary 标记主账号：飞牛管理员经网关映射到它，应用设置重置密码也重置它。
+	// 改用户名后标记跟随账号，不再写死 admin。旧文件无此字段时取第一个用户。
+	Primary bool     `json:"primary,omitempty"`
 	Devices []Device `json:"devices"`
 }
 
@@ -40,10 +44,24 @@ type fileFormat struct {
 
 // Authenticator 持有用户表，做 HTTP Basic Auth 校验。
 type Authenticator struct {
-	mu    sync.Mutex
-	users map[string][]Device
-	path  string // users.json 路径，网关新用户自动建档时回写
+	mu      sync.Mutex
+	users   map[string][]Device
+	order   []string // 用户顺序，保存 users.json 时保持稳定
+	primary string   // 主账号 ID（默认 admin，可改名）
+	path    string   // users.json 路径，网关新用户自动建档时回写
 }
+
+var (
+	ErrInvalidUsername  = errors.New("用户名须为 2-32 位字母、数字、下划线或连字符")
+	ErrUsernameTaken    = errors.New("该用户名已被占用")
+	ErrUserNotFound     = errors.New("用户不存在")
+	ErrPasswordTooShort = errors.New("密码至少 6 位")
+)
+
+var validUsername = regexp.MustCompile(`^[A-Za-z0-9_-]{2,32}$`)
+
+// ValidUsername 校验可设置的用户名格式。
+func ValidUsername(name string) bool { return validUsername.MatchString(name) }
 
 // HashPassword 计算密码的 SHA-256 十六进制哈希（写入 users.json 用）。
 func HashPassword(password string) string {
@@ -99,17 +117,119 @@ func LoadWithPasswordFiles(dataDir, initialPasswordFile, resetPasswordFile strin
 		if err := a.setAdminPassword(pw); err != nil {
 			return nil, err
 		}
-		log.Printf("已按应用设置重置管理员 admin 的密码")
+		log.Printf("已按应用设置重置主账号 %s 的密码", a.PrimaryUser())
 	}
 	return a, nil
 }
 
-// setAdminPassword 把 admin 的设备密码重置为单一新密码并持久化。
+// setAdminPassword 把主账号（默认 admin，改名后跟随）的设备密码重置为
+// 单一新密码并持久化。应用设置向导的重置走这里，忘记密码时用。
 func (a *Authenticator) setAdminPassword(password string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.users["admin"] = []Device{{Name: "initial", PasswordSHA256: HashPassword(password)}}
+	id := a.primary
+	if id == "" {
+		id = "admin"
+		a.primary = id
+	}
+	if _, ok := a.users[id]; !ok {
+		a.order = append([]string{id}, a.order...)
+	}
+	a.users[id] = []Device{{Name: "initial", PasswordSHA256: HashPassword(password)}}
 	return a.saveLocked()
+}
+
+// PrimaryUser 返回主账号 ID（飞牛管理员网关映射与向导重置密码的目标）。
+func (a *Authenticator) PrimaryUser() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.primary != "" {
+		return a.primary
+	}
+	if len(a.order) > 0 {
+		return a.order[0]
+	}
+	return "admin"
+}
+
+// HasPassword 报告用户是否已设置同步密码（网关自动建档的普通用户没有）。
+func (a *Authenticator) HasPassword(user string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.users[user]) > 0
+}
+
+// VerifyPassword 校验某用户的当前密码（改账号密码前的安全验证）。
+func (a *Authenticator) VerifyPassword(user, password string) bool {
+	a.mu.Lock()
+	devices, exists := a.users[user]
+	a.mu.Unlock()
+	if !exists {
+		return false
+	}
+	hash := HashPassword(password)
+	matched := false
+	for _, d := range devices {
+		if subtle.ConstantTimeCompare([]byte(hash), []byte(d.PasswordSHA256)) == 1 {
+			matched = true
+		}
+	}
+	return matched
+}
+
+// ChangeCredentials 修改用户名和/或密码（newPassword 为空表示不改密码）。
+// 改密码时全部设备密码统一更新为新密码，旧密码立即失效——取舍是简单明确，
+// 代价是其他设备需用新密码重新配置（与改名提示一致）。
+// 调用方负责在改名前迁移数据目录，并在失败时回滚目录。
+func (a *Authenticator) ChangeCredentials(oldID, newID, newPassword string) error {
+	if !ValidUsername(newID) {
+		return ErrInvalidUsername
+	}
+	if newPassword != "" && len([]rune(newPassword)) < 6 {
+		return ErrPasswordTooShort
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	devices, exists := a.users[oldID]
+	if !exists {
+		return ErrUserNotFound
+	}
+	if newID != oldID {
+		if _, taken := a.users[newID]; taken {
+			return ErrUsernameTaken
+		}
+	}
+	// 先改内存，保存失败则回滚
+	oldDevices := devices
+	if newPassword != "" {
+		devices = []Device{{Name: "initial", PasswordSHA256: HashPassword(newPassword)}}
+	}
+	if newID != oldID {
+		delete(a.users, oldID)
+		for i, id := range a.order {
+			if id == oldID {
+				a.order[i] = newID
+			}
+		}
+		if a.primary == oldID {
+			a.primary = newID
+		}
+	}
+	a.users[newID] = devices
+	if err := a.saveLocked(); err != nil {
+		delete(a.users, newID)
+		a.users[oldID] = oldDevices
+		for i, id := range a.order {
+			if id == newID {
+				a.order[i] = oldID
+			}
+		}
+		if a.primary == newID {
+			a.primary = oldID
+		}
+		return err
+	}
+	return nil
 }
 
 func (a *Authenticator) saveLocked() error {
@@ -117,8 +237,8 @@ func (a *Authenticator) saveLocked() error {
 		return nil
 	}
 	f := fileFormat{}
-	for id, devices := range a.users {
-		f.Users = append(f.Users, User{ID: id, Devices: devices})
+	for _, id := range a.order {
+		f.Users = append(f.Users, User{ID: id, Primary: id == a.primary, Devices: a.users[id]})
 	}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -139,6 +259,7 @@ func (a *Authenticator) EnsureUser(id string) {
 		return
 	}
 	a.users[id] = nil
+	a.order = append(a.order, id)
 	if err := a.saveLocked(); err != nil {
 		log.Printf("自动建档用户 %s 失败: %v", id, err)
 	}
@@ -147,7 +268,16 @@ func (a *Authenticator) EnsureUser(id string) {
 func fromFile(f fileFormat) *Authenticator {
 	a := &Authenticator{users: make(map[string][]Device)}
 	for _, u := range f.Users {
+		if _, dup := a.users[u.ID]; !dup {
+			a.order = append(a.order, u.ID)
+		}
 		a.users[u.ID] = u.Devices
+		if u.Primary {
+			a.primary = u.ID
+		}
+	}
+	if a.primary == "" && len(a.order) > 0 {
+		a.primary = a.order[0] // 旧版 users.json 无 primary 标记：第一个用户即主账号
 	}
 	return a
 }
@@ -172,6 +302,7 @@ func bootstrap(path, initialPasswordFile string) (*Authenticator, error) {
 func bootstrapWithPassword(path, password, source string) (*Authenticator, error) {
 	f := fileFormat{Users: []User{{
 		ID:      "admin",
+		Primary: true,
 		Devices: []Device{{Name: "initial", PasswordSHA256: HashPassword(password)}},
 	}}}
 	data, err := json.MarshalIndent(f, "", "  ")
@@ -261,7 +392,6 @@ func (a *Authenticator) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-
 // --- 飞牛统一网关身份 ---
 //
 // 网关校验飞牛登录态后经 Unix Socket 转发，并注入可信身份头
@@ -275,16 +405,16 @@ type contextKey struct{}
 var safeUserID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // GatewayUserID 把网关身份头映射为墨联用户 ID：
-// 飞牛管理员映射到已有 admin（与 CardDAV 数据同目录，避免网页看到空通讯录）；
+// 飞牛管理员映射到主账号（默认 admin，改名后跟随，与 CardDAV 数据同目录）；
 // 普通用户用其飞牛用户名（不合法字符时退化为 fnos-<uid>）。
-func GatewayUserID(r *http.Request) (string, bool) {
+func (a *Authenticator) GatewayUserID(r *http.Request) (string, bool) {
 	username := strings.TrimSpace(r.Header.Get("X-Trim-Username"))
 	uid := strings.TrimSpace(r.Header.Get("X-Trim-Userid"))
 	if username == "" && uid == "" {
 		return "", false
 	}
 	if strings.EqualFold(r.Header.Get("X-Trim-Isadmin"), "true") {
-		return "admin", true
+		return a.PrimaryUser(), true
 	}
 	if safeUserID.MatchString(username) && !strings.Contains(username, "..") {
 		return username, true
@@ -299,7 +429,7 @@ func GatewayUserID(r *http.Request) (string, bool) {
 // 无身份头时不拦截，落到 Basic Auth（同源 iframe 内浏览器会弹认证框）。
 func (a *Authenticator) GatewayMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if user, ok := GatewayUserID(r); ok {
+		if user, ok := a.GatewayUserID(r); ok {
 			a.EnsureUser(user)
 			r = r.WithContext(context.WithValue(r.Context(), contextKey{}, user))
 		}
