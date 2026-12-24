@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/steven754/InkContacts/internal/auth"
 	"github.com/steven754/InkContacts/internal/carddav"
@@ -46,6 +47,26 @@ func main() {
 	if err != nil {
 		log.Fatalf("加载用户表失败: %v", err)
 	}
+	// 每日维护：自动快照（保留 7 天）+ 回收站 30 天过期清理，启动时跑一次后每小时检查。
+	maintain := func() {
+		for _, user := range st.UserDirs() {
+			if _, err := st.EnsureDailySnapshot(user, 7); err != nil {
+				log.Printf("每日快照失败 user=%s: %v", user, err)
+			}
+			if n, err := st.CleanupTrash(user, 30*24*time.Hour); err == nil && n > 0 {
+				log.Printf("回收站过期清理 user=%s 删除 %d 条", user, n)
+			}
+		}
+	}
+	maintain()
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			maintain()
+		}
+	}()
+
 	dav := &carddav.Handler{Store: st, Auth: au}
 	webHandler, err := web.New(st, au)
 	if err != nil {

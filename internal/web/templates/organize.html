@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能整理 · 墨联 InkContacts</title>
+{{template "style" .}}
+</head>
+<body>
+<div class="layout">
+{{template "sidebar" .}}
+<main class="main"><div class="wrap">
+  <div class="page-head">
+    <div>
+      <h1>智能整理</h1>
+      <p class="desc">重复检测、号码规范化、无效联系人清理；所有操作先快照、删除进回收站，可撤销</p>
+    </div>
+  </div>
+
+  {{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}
+  {{if .Error}}<div class="notice err">{{.Error}}</div>{{end}}
+
+  <div class="section">
+    <h2>重复联系人{{if .Groups}}（{{len .Groups}} 组）{{end}}</h2>
+    {{if .Groups}}
+      {{range .Groups}}
+      <div class="card" style="padding:18px 22px;margin-bottom:14px">
+        <p class="muted" style="margin:0 0 12px">判定原因：{{.Reasons}}。选择保留哪一份，其余字段（电话/邮箱/标签/备注）会合并进来，被合并的进回收站。</p>
+        <form method="post" action="{{$.Base}}/organize/merge">
+          {{range .Items}}<input type="hidden" name="uid" value="{{.UID}}">{{end}}
+          {{range $i, $c := .Items}}
+          <label class="contact" style="padding:10px 6px;cursor:pointer">
+            <input type="radio" name="keep" value="{{$c.UID}}" {{if eq $i 0}}checked{{end}} style="width:17px;height:17px;accent-color:var(--seal)">
+            <div class="avatar c{{$c.Color}}">{{$c.Initial}}</div>
+            <div class="info">
+              <div class="fn">{{$c.FN}}{{if $c.Org}}<span class="org">{{$c.Org}}</span>{{end}}</div>
+              <div class="meta">
+                {{range $c.Tels}}<span>{{.}}</span>{{end}}
+                {{range $c.Emails}}<span>{{.}}</span>{{end}}
+                {{if and (not $c.Tels) (not $c.Emails)}}<span>暂无电话与邮箱</span>{{end}}
+              </div>
+            </div>
+            <span class="muted">保留这份</span>
+          </label>
+          {{end}}
+          <div style="text-align:right;margin-top:12px">
+            <button class="btn btn-primary" type="submit">合并这一组</button>
+          </div>
+        </form>
+      </div>
+      {{end}}
+    {{else}}
+    <div class="card empty" style="padding:36px 30px">
+      <h2>没有发现重复联系人</h2>
+      <p>按相同电话、相同邮箱、同名且电话相似检测，你的通讯录很干净。</p>
+    </div>
+    {{end}}
+  </div>
+
+  <div class="section">
+    <h2>号码规范化</h2>
+    <div class="card account-card">
+      {{if .NormalizeCount}}
+      <p style="margin:0 0 14px">有 <strong>{{.NormalizeCount}}</strong> 位联系人的号码格式不统一（空格、连字符、+86 前缀等），一键统一为国际格式，方便去重与拨打。</p>
+      <form method="post" action="{{.Base}}/organize/normalize">
+        <button class="btn btn-primary" type="submit">一键规范化</button>
+      </form>
+      {{else}}
+      <p class="muted" style="margin:0">全部号码格式已统一，无需整理。</p>
+      {{end}}
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>无效联系人{{if .Invalid}}（{{len .Invalid}} 位）{{end}}</h2>
+    {{if .Invalid}}
+    <div class="card contact-list" style="margin-bottom:14px">
+      {{range .Invalid}}
+      <div class="contact">
+        <div class="avatar c{{.Color}}">{{.Initial}}</div>
+        <div class="info">
+          <div class="fn">{{.FN}}</div>
+          <div class="meta"><span>无姓名、无电话、无邮箱</span></div>
+        </div>
+      </div>
+      {{end}}
+    </div>
+    <form method="post" action="{{.Base}}/organize/clean-invalid" onsubmit="return confirm('把这些无效联系人移入回收站？30 天内可恢复。')">
+      <button class="btn" type="submit">清理无效联系人（进回收站）</button>
+    </form>
+    {{else}}
+    <p class="muted">没有无效联系人。</p>
+    {{end}}
+  </div>
+</div></main>
+</div>
+</body>
+</html>

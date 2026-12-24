@@ -12,8 +12,11 @@ type Card struct {
 	Org    string
 	Bday   string // 归一化为 YYYY-MM-DD（可解析时）
 	Note   string
-	Group  bool // 分组卡（KIND:group / X-ADDRESSBOOKSERVER-KIND:group），不是联系人
-	Raw    string
+	// Categories 是标签（CATEGORIES，逗号分隔）；Favorite 是收藏星标（X-FAVORITE:1）。
+	Categories []string
+	Favorite   bool
+	Group      bool // 分组卡（KIND:group / X-ADDRESSBOOKSERVER-KIND:group），不是联系人
+	Raw        string
 }
 
 // Split 把包含多张 vCard 的文本拆成单张卡片原文。

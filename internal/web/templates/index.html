@@ -27,6 +27,12 @@
     {{else}}<span>尚未同步，<a href="{{.Base}}/sync">去同步设置把手机通讯录接进来</a></span>{{end}}
   </div>
 
+  {{if .Alert}}<div class="notice err" style="align-items:flex-start"><span style="flex:1"><strong>安全告警（{{.AlertAt}}）：</strong>{{.Alert}}</span>
+    <form method="post" action="{{.Base}}/alert/dismiss"><button class="btn btn-sm" type="submit">知道了</button></form></div>{{end}}
+  {{if .Birthdays}}<div class="card birthday-card"><span class="cake">🎂</span><div>
+    <div style="font-weight:600;color:var(--ink);margin-bottom:6px">未来 30 天生日</div>
+    <div class="items">{{range .Birthdays}}<span class="item">{{.FN}} · {{.Date}}{{if eq .Days 0}}（今天）{{else}}（{{.Days}} 天后）{{end}}</span>{{end}}</div>
+  </div></div>{{end}}
   {{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}
   {{if .Error}}<div class="notice err">{{.Error}}</div>{{end}}
   {{if .BadCount}}<div class="notice err">有 {{.BadCount}} 个联系人文件无法解析（空或损坏），未计入列表，详情见应用日志。</div>{{end}}
@@ -34,7 +40,7 @@
   <div class="toolbar">
     <div class="search">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-      <input id="search" type="search" placeholder="搜索姓名、电话或邮箱…" autocomplete="off">
+      <input id="search" type="search" placeholder="搜索姓名、拼音首字母（如 zs）、电话或邮箱…" autocomplete="off">
     </div>
     <div class="grow"></div>
     <form method="post" action="{{.Base}}/import" enctype="multipart/form-data" id="importForm">
@@ -50,13 +56,37 @@
     </a>
   </div>
 
+  {{if .Tags}}
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px" id="tagFilter">
+    <button class="tag-chip active" type="button" data-tag="">全部</button>
+    <button class="tag-chip" type="button" data-tag="__fav">★ 收藏</button>
+    {{range .Tags}}<button class="tag-chip" type="button" data-tag="{{.}}">{{.}}</button>{{end}}
+  </div>
+  {{end}}
+
+  <form method="post" action="{{.Base}}/bulk" id="bulkForm">
+  <div class="bulk-bar" id="bulkBar">
+    <span>已选 <strong id="bulkCount">0</strong> 位</span>
+    <button class="btn btn-sm" type="submit" name="action" value="delete" onclick="return confirm('批量删除所选联系人？删除后进回收站，手机端也会同步删除。')">批量删除</button>
+    <input type="text" name="tag" placeholder="标签名" style="width:110px">
+    <button class="btn btn-sm" type="submit" name="action" value="tag">批量打标签</button>
+    <button class="btn btn-sm" type="submit" name="action" value="export">导出所选</button>
+    <button class="btn btn-sm" type="button" onclick="clearPick()">取消选择</button>
+  </div>
   {{if .Contacts}}
   <div class="card contact-list" id="contactList">
     {{range .Contacts}}
-    <div class="contact" data-search="{{.Search}}">
+    <div class="contact" data-search="{{.Search}}" data-tags="{{.Tags}}" data-fav="{{if .Favorite}}1{{end}}">
+      <input type="checkbox" class="pick" name="uid" value="{{.UID}}" onchange="updateBulk()" title="多选">
       <div class="avatar c{{.Color}}">{{.Initial}}</div>
       <div class="info">
-        <div class="fn">{{.FN}}{{if .Org}}<span class="org">{{.Org}}</span>{{end}}</div>
+        <div class="fn">{{.FN}}
+          <button class="star-btn {{if .Favorite}}on{{end}}" type="button" title="{{if .Favorite}}取消收藏{{else}}收藏{{end}}" onclick="toggleFav('{{.UID}}')">
+            <svg viewBox="0 0 24 24" fill="{{if .Favorite}}currentColor{{else}}none{{end}}" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 2.7 5.6 6.1.8-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1L3.2 9.4l6.1-.8L12 3z"/></svg>
+          </button>
+          {{if .Org}}<span class="org">{{.Org}}</span>{{end}}
+          {{range .Categories}}<span class="tag">{{.}}</span>{{end}}
+        </div>
         <div class="meta">
           {{range .Tels}}<span>{{.}}</span>{{end}}
           {{range .Emails}}<span>{{.}}</span>{{end}}
@@ -98,6 +128,7 @@
     </div>
   </div>
   {{end}}
+  </form>
 </div></main>
 </div>
 
@@ -134,6 +165,15 @@
         <input type="date" name="bday" id="f-bday">
       </div>
       <div class="field">
+        <label for="f-categories">标签（逗号分隔，如：家人, 同事）</label>
+        <input name="categories" id="f-categories" autocomplete="off" placeholder="家人, 朋友">
+      </div>
+      <div class="field">
+        <label style="display:flex;gap:8px;align-items:center;cursor:pointer;font-size:14px;color:var(--text)">
+          <input type="checkbox" name="favorite" id="f-favorite" style="width:16px;height:16px;accent-color:#e0a81c"> 收藏联系人（星标）
+        </label>
+      </div>
+      <div class="field">
         <label for="f-note">备注</label>
         <textarea name="note" id="f-note" rows="3"></textarea>
       </div>
@@ -154,18 +194,49 @@ document.getElementById('importFile').addEventListener('change', function(){
   if (this.files.length) document.getElementById('importForm').submit();
 });
 
-var searchInput = document.getElementById('search');
-if (searchInput) {
-  searchInput.addEventListener('input', function(){
-    var q = this.value.trim().toLowerCase(), visible = 0;
-    document.querySelectorAll('.contact').forEach(function(el){
-      var show = !q || el.getAttribute('data-search').indexOf(q) >= 0;
-      el.style.display = show ? '' : 'none';
-      if (show) visible++;
-    });
-    var nr = document.getElementById('noResult');
-    if (nr) nr.style.display = visible ? 'none' : 'block';
+var activeTag = '';
+function applyFilter(){
+  var q = (document.getElementById('search').value || '').trim().toLowerCase(), visible = 0;
+  document.querySelectorAll('#contactList .contact').forEach(function(el){
+    var show = !q || el.getAttribute('data-search').indexOf(q) >= 0;
+    if (show && activeTag === '__fav') show = el.getAttribute('data-fav') === '1';
+    if (show && activeTag && activeTag !== '__fav') {
+      show = (' ' + (el.getAttribute('data-tags') || '') + ' ').indexOf(' ' + activeTag + ' ') >= 0;
+    }
+    el.style.display = show ? '' : 'none';
+    if (show) visible++;
   });
+  var nr = document.getElementById('noResult');
+  if (nr) nr.style.display = visible ? 'none' : 'block';
+}
+var searchInput = document.getElementById('search');
+if (searchInput) searchInput.addEventListener('input', applyFilter);
+document.querySelectorAll('#tagFilter .tag-chip').forEach(function(chip){
+  chip.addEventListener('click', function(){
+    document.querySelectorAll('#tagFilter .tag-chip').forEach(function(c){ c.classList.remove('active'); });
+    chip.classList.add('active');
+    activeTag = chip.getAttribute('data-tag');
+    applyFilter();
+  });
+});
+function updateBulk(){
+  var n = document.querySelectorAll('.pick:checked').length;
+  document.getElementById('bulkCount').textContent = n;
+  document.getElementById('bulkBar').classList.toggle('show', n > 0);
+}
+function clearPick(){
+  document.querySelectorAll('.pick:checked').forEach(function(c){ c.checked = false; });
+  updateBulk();
+}
+function toggleFav(uid){
+  var form = document.createElement('form');
+  form.method = 'post';
+  form.action = '{{.Base}}/contact/favorite';
+  var input = document.createElement('input');
+  input.type = 'hidden'; input.name = 'uid'; input.value = uid;
+  form.appendChild(input);
+  document.body.appendChild(form);
+  form.submit();
 }
 
 function addRow(containerID, name, placeholder, value){
@@ -193,6 +264,8 @@ function openEditor(uid){
   document.getElementById('f-org').value = c ? (c.org || '') : '';
   document.getElementById('f-bday').value = c ? (c.bday || '') : '';
   document.getElementById('f-note').value = c ? (c.note || '') : '';
+  document.getElementById('f-categories').value = c ? (c.categories || []).join(', ') : '';
+  document.getElementById('f-favorite').checked = c ? !!c.favorite : false;
   document.getElementById('telRows').innerHTML = '';
   document.getElementById('emailRows').innerHTML = '';
   var tels = (c && c.tels.length) ? c.tels : [''];

@@ -7,18 +7,21 @@ import (
 
 // Fields 是网页新建/编辑联系人时可修改的字段。
 type Fields struct {
-	FN     string
-	Tels   []string
-	Emails []string
-	Org    string
-	Bday   string // YYYY-MM-DD，可空
-	Note   string
+	FN         string
+	Tels       []string
+	Emails     []string
+	Org        string
+	Bday       string // YYYY-MM-DD，可空
+	Note       string
+	Categories []string // 标签
+	Favorite   bool     // 收藏星标
 }
 
 // knownProps 是编辑时由 Fields 覆盖的属性；其余属性（PHOTO、X-* 等）原样保留。
 var knownProps = map[string]bool{
 	"FN": true, "N": true, "TEL": true, "EMAIL": true,
 	"ORG": true, "BDAY": true, "NOTE": true, "REV": true,
+	"CATEGORIES": true, "X-FAVORITE": true,
 }
 
 func escapeValue(v string) string {
@@ -52,6 +55,18 @@ func fieldLines(f Fields) []string {
 	}
 	if f.Note = strings.TrimSpace(f.Note); f.Note != "" {
 		lines = append(lines, "NOTE:"+escapeValue(f.Note))
+	}
+	var tags []string
+	for _, tag := range f.Categories {
+		if tag = strings.TrimSpace(tag); tag != "" {
+			tags = append(tags, escapeValue(tag))
+		}
+	}
+	if len(tags) > 0 {
+		lines = append(lines, "CATEGORIES:"+strings.Join(tags, ","))
+	}
+	if f.Favorite {
+		lines = append(lines, "X-FAVORITE:1")
 	}
 	lines = append(lines, "REV:"+time.Now().UTC().Format("20060102T150405Z"))
 	return lines

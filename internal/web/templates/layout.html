@@ -193,6 +193,27 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;background:#f0e8d4;paddin
 .account-card{padding:20px 24px}
 .account-card .field input{max-width:360px}
 
+/* ---------- 标签/收藏/批量/生日 ---------- */
+.tag-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 13px;border:1px solid var(--line);border-radius:99px;background:var(--paper-2);color:var(--muted);font-size:13px;cursor:pointer;transition:all .13s}
+.tag-chip:hover{border-color:#d3c6a4;color:var(--ink)}
+.tag-chip.active{background:var(--ink);border-color:var(--ink);color:#f5efe0}
+.contact .fn .tag{font-size:12px;font-weight:400;color:#7a5c1e;background:#f6ecd2;padding:1px 8px;border-radius:99px}
+.star-btn{background:none;border:none;padding:2px;cursor:pointer;color:#d8cdb2;display:inline-flex}
+.star-btn svg{width:17px;height:17px}
+.star-btn.on{color:#e0a81c}
+.star-btn:hover{color:#e0a81c}
+.pick{width:17px;height:17px;accent-color:var(--seal);cursor:pointer;flex:0 0 17px}
+.bulk-bar{display:none;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding:11px 16px;background:var(--ink);border-radius:12px;color:#e8e2d2;font-size:14px}
+.bulk-bar.show{display:flex}
+.bulk-bar .btn{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.25);color:#f5efe0}
+.bulk-bar .btn:hover{background:rgba(255,255,255,.2)}
+.bulk-bar input[type=text]{padding:7px 11px;border-radius:8px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.1);color:#fff;outline:none}
+.bulk-bar input[type=text]::placeholder{color:#9fb0c3}
+.birthday-card{padding:14px 20px;margin-bottom:18px;display:flex;gap:12px;align-items:flex-start}
+.birthday-card .cake{font-size:20px;line-height:1.3}
+.birthday-card .items{display:flex;gap:8px;flex-wrap:wrap}
+.birthday-card .item{background:#f6ecd2;color:#7a5c1e;border-radius:99px;padding:3px 12px;font-size:13.5px}
+
 /* ---------- 响应式 ---------- */
 @media (max-width:760px){
   .layout{flex-direction:column}
@@ -224,6 +245,20 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;background:#f0e8d4;paddin
     <a href="{{.Base}}/" class="{{if eq .Active "contacts"}}active{{end}}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
       联系人
+    </a>
+    <a href="{{.Base}}/organize" class="{{if eq .Active "organize"}}active{{end}}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>
+      智能整理
+    </a>
+    {{if .ShowShared}}
+    <a href="{{.Base}}/shared" class="{{if eq .Active "shared"}}active{{end}}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 21v-6"/></svg>
+      家庭共享
+    </a>
+    {{end}}
+    <a href="{{.Base}}/trash" class="{{if eq .Active "trash"}}active{{end}}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>
+      回收站
     </a>
     <a href="{{.Base}}/sync" class="{{if eq .Active "sync"}}active{{end}}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>

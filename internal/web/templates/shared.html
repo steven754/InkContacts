@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>家庭共享 · 墨联 InkContacts</title>
+{{template "style" .}}
+</head>
+<body>
+<div class="layout">
+{{template "sidebar" .}}
+<main class="main"><div class="wrap">
+  <div class="page-head">
+    <div>
+      <h1>家庭共享通讯录</h1>
+      <p class="desc">亲戚、物业、快递等全家共用的联系人，与每人的私人通讯录分开</p>
+    </div>
+    {{if .CanEdit}}
+    <button class="btn btn-primary" type="button" onclick="document.getElementById('sharedForm').style.display='block';this.style.display='none'">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      新建共享联系人
+    </button>
+    {{end}}
+  </div>
+
+  {{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}
+  {{if .Error}}<div class="notice err">{{.Error}}</div>{{end}}
+
+  {{if not .Enabled}}
+  <div class="card empty" style="padding:40px 30px">
+    <h2>共享通讯录尚未开启</h2>
+    <p>{{if .IsAdmin}}在下方开启后，给家人设置只读或可编辑权限，他们手机同步时会出现「家庭共享通讯录」。{{else}}请联系管理员开启共享通讯录并给你授权。{{end}}</p>
+  </div>
+  {{else if not .Perm}}
+  <div class="notice warn">共享通讯录已开启，但你还没有访问权限，请联系管理员授权。</div>
+  {{else}}
+  <div class="sync-strip">
+    <span class="sync-dot on"></span>
+    <span>你的权限：<strong>{{if .CanEdit}}可编辑{{else}}只读{{end}}</strong> · 共 {{.SharedCount}} 位共享联系人 · 手机同步时作为第二个通讯录出现</span>
+  </div>
+
+  {{if .CanEdit}}
+  <div class="card account-card" id="sharedForm" style="display:none;margin-bottom:18px">
+    <form method="post" action="{{.Base}}/shared/save">
+      <input type="hidden" name="uid" id="s-uid">
+      <div class="field"><label>姓名 *</label><input name="fn" id="s-fn" required autocomplete="off" placeholder="如：物业前台"></div>
+      <div class="field"><label>电话</label><input name="tel" id="s-tel" autocomplete="off"></div>
+      <div class="field"><label>邮箱</label><input name="email" id="s-email" autocomplete="off"></div>
+      <div class="field"><label>公司 / 单位</label><input name="org" id="s-org" autocomplete="off"></div>
+      <div class="field"><label>备注</label><input name="note" id="s-note" autocomplete="off"></div>
+      <button class="btn btn-primary" type="submit">保存共享联系人</button>
+    </form>
+  </div>
+  {{end}}
+
+  {{if .Contacts}}
+  <div class="card contact-list">
+    {{range .Contacts}}
+    <div class="contact">
+      <div class="avatar c{{.Color}}">{{.Initial}}</div>
+      <div class="info">
+        <div class="fn">{{.FN}}{{if .Org}}<span class="org">{{.Org}}</span>{{end}}</div>
+        <div class="meta">
+          {{range .Tels}}<span>{{.}}</span>{{end}}
+          {{range .Emails}}<span>{{.}}</span>{{end}}
+          {{if and (not .Tels) (not .Emails)}}<span>暂无电话与邮箱</span>{{end}}
+        </div>
+      </div>
+      {{if $.CanEdit}}
+      <div class="ops" style="opacity:1">
+        <button class="btn btn-sm" type="button" data-uid="{{.UID}}" data-fn="{{.FN}}" data-tel="{{range $i,$t := .Tels}}{{if eq $i 0}}{{$t}}{{end}}{{end}}" data-email="{{range $i,$e := .Emails}}{{if eq $i 0}}{{$e}}{{end}}{{end}}" data-org="{{.Org}}" data-note="{{.Note}}" onclick="editShared(this)">编辑</button>
+        <form method="post" action="{{$.Base}}/shared/delete" onsubmit="return confirm('删除共享联系人「{{.FN}}」？成员手机端也会同步删除。')">
+          <input type="hidden" name="uid" value="{{.UID}}">
+          <button class="btn btn-sm" type="submit">删除</button>
+        </form>
+      </div>
+      {{end}}
+    </div>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="card empty" style="padding:36px 30px">
+    <h2>共享通讯录还是空的</h2>
+    <p>{{if .CanEdit}}点右上角「新建共享联系人」，把物业、快递、亲戚的电话放进来，全家都能同步到。{{else}}管理员还没有添加共享联系人。{{end}}</p>
+  </div>
+  {{end}}
+  {{end}}
+
+  {{if .IsAdmin}}
+  <div class="section" style="margin-top:26px">
+    <h2>共享设置（管理员）</h2>
+    <div class="card account-card">
+      <form method="post" action="{{.Base}}/shared/config">
+        <label style="display:flex;gap:9px;align-items:center;margin-bottom:16px;cursor:pointer">
+          <input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}} style="width:17px;height:17px;accent-color:var(--seal)">
+          开启家庭共享通讯录
+        </label>
+        {{range .Members}}
+        <div class="info-row">
+          <span class="label" style="width:auto;flex:1;color:var(--ink)">{{.ID}}</span>
+          <select name="perm_{{.ID}}" style="padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:#fff">
+            <option value="" {{if eq .Perm ""}}selected{{end}}>无权限</option>
+            <option value="read" {{if eq .Perm "read"}}selected{{end}}>只读</option>
+            <option value="edit" {{if eq .Perm "edit"}}selected{{end}}>可编辑</option>
+          </select>
+        </div>
+        {{else}}
+        <p class="muted">还没有其他用户，先在「用户管理」里给家人建账号。</p>
+        {{end}}
+        <button class="btn btn-primary" type="submit" style="margin-top:16px">保存共享设置</button>
+      </form>
+      <p class="muted" style="margin:14px 0 0">成员在手机添加 CardDAV 账户后，除私人通讯录外还会同步到「家庭共享通讯录」；只读成员在手机上改共享联系人会被服务器拒绝。</p>
+    </div>
+  </div>
+  {{end}}
+</div></main>
+</div>
+<script>
+function editShared(btn){
+  document.getElementById('sharedForm').style.display = 'block';
+  document.getElementById('s-uid').value = btn.dataset.uid;
+  document.getElementById('s-fn').value = btn.dataset.fn;
+  document.getElementById('s-tel').value = btn.dataset.tel || '';
+  document.getElementById('s-email').value = btn.dataset.email || '';
+  document.getElementById('s-org').value = btn.dataset.org || '';
+  document.getElementById('s-note').value = btn.dataset.note || '';
+  document.getElementById('s-fn').focus();
+}
+</script>
+</body>
+</html>

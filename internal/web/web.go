@@ -13,10 +13,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/steven754/InkContacts/internal/auth"
+	"github.com/steven754/InkContacts/internal/pinyin"
 	"github.com/steven754/InkContacts/internal/store"
 	"github.com/steven754/InkContacts/internal/vcard"
 )
@@ -33,6 +35,15 @@ var syncHTML string
 //go:embed templates/users.html
 var usersHTML string
 
+//go:embed templates/trash.html
+var trashHTML string
+
+//go:embed templates/organize.html
+var organizeHTML string
+
+//go:embed templates/shared.html
+var sharedHTML string
+
 // SyncInfoProvider 提供最近一次 CardDAV 同步信息（由 carddav.Handler 实现）。
 type SyncInfoProvider interface {
 	LastSync(user string) (time.Time, string, bool)
@@ -47,9 +58,12 @@ type Handler struct {
 	// Sync 提供最近同步时间（可选）。
 	Sync SyncInfoProvider
 
-	tmpl      *template.Template
-	syncTmpl  *template.Template
-	usersTmpl *template.Template
+	tmpl         *template.Template
+	syncTmpl     *template.Template
+	usersTmpl    *template.Template
+	trashTmpl    *template.Template
+	organizeTmpl *template.Template
+	sharedTmpl   *template.Template
 }
 
 func New(s *store.Store, a *auth.Authenticator) (*Handler, error) {
@@ -65,7 +79,20 @@ func New(s *store.Store, a *auth.Authenticator) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Handler{Store: s, Auth: a, tmpl: tmpl, syncTmpl: syncTmpl, usersTmpl: usersTmpl}, nil
+	trashTmpl, err := template.New("trash").Parse(layoutHTML + trashHTML)
+	if err != nil {
+		return nil, err
+	}
+	organizeTmpl, err := template.New("organize").Parse(layoutHTML + organizeHTML)
+	if err != nil {
+		return nil, err
+	}
+	sharedTmpl, err := template.New("shared").Parse(layoutHTML + sharedHTML)
+	if err != nil {
+		return nil, err
+	}
+	return &Handler{Store: s, Auth: a, tmpl: tmpl, syncTmpl: syncTmpl, usersTmpl: usersTmpl,
+		trashTmpl: trashTmpl, organizeTmpl: organizeTmpl, sharedTmpl: sharedTmpl}, nil
 }
 
 // Register 把网页路由挂到 mux（/、/import、/export、/delete）。
@@ -87,6 +114,26 @@ func (h *Handler) Register(mux *http.ServeMux, prefixes ...string) {
 		mux.HandleFunc("POST "+prefix+"/users/create", h.Auth.RequireAuth(h.requirePrimary(h.userCreate)))
 		mux.HandleFunc("POST "+prefix+"/users/reset", h.Auth.RequireAuth(h.requirePrimary(h.userResetPassword)))
 		mux.HandleFunc("POST "+prefix+"/users/delete", h.Auth.RequireAuth(h.requirePrimary(h.userDelete)))
+		mux.HandleFunc("GET "+prefix+"/trash", h.Auth.RequireAuth(h.trashPage))
+		mux.HandleFunc("POST "+prefix+"/trash/restore", h.Auth.RequireAuth(h.trashAction))
+		mux.HandleFunc("POST "+prefix+"/trash/purge", h.Auth.RequireAuth(h.trashAction))
+		mux.HandleFunc("POST "+prefix+"/trash/empty", h.Auth.RequireAuth(h.trashAction))
+		mux.HandleFunc("POST "+prefix+"/snapshot/create", h.Auth.RequireAuth(h.snapshotAction))
+		mux.HandleFunc("POST "+prefix+"/snapshot/restore", h.Auth.RequireAuth(h.snapshotAction))
+		mux.HandleFunc("POST "+prefix+"/snapshot/delete", h.Auth.RequireAuth(h.snapshotAction))
+		mux.HandleFunc("GET "+prefix+"/organize", h.Auth.RequireAuth(h.organizePage))
+		mux.HandleFunc("POST "+prefix+"/organize/merge", h.Auth.RequireAuth(h.organizeMerge))
+		mux.HandleFunc("POST "+prefix+"/organize/normalize", h.Auth.RequireAuth(h.organizeNormalize))
+		mux.HandleFunc("POST "+prefix+"/organize/clean-invalid", h.Auth.RequireAuth(h.organizeCleanInvalid))
+		mux.HandleFunc("POST "+prefix+"/bulk", h.Auth.RequireAuth(h.bulkAction))
+		mux.HandleFunc("POST "+prefix+"/contact/favorite", h.Auth.RequireAuth(h.toggleFavorite))
+		mux.HandleFunc("POST "+prefix+"/alert/dismiss", h.Auth.RequireAuth(h.dismissAlert))
+		mux.HandleFunc("POST "+prefix+"/devices/create", h.Auth.RequireAuth(h.deviceCreate))
+		mux.HandleFunc("POST "+prefix+"/devices/revoke", h.Auth.RequireAuth(h.deviceRevoke))
+		mux.HandleFunc("GET "+prefix+"/shared", h.Auth.RequireAuth(h.sharedPage))
+		mux.HandleFunc("POST "+prefix+"/shared/save", h.Auth.RequireAuth(h.sharedSave))
+		mux.HandleFunc("POST "+prefix+"/shared/delete", h.Auth.RequireAuth(h.sharedDelete))
+		mux.HandleFunc("POST "+prefix+"/shared/config", h.Auth.RequireAuth(h.requirePrimary(h.sharedConfig)))
 		if prefix != "" {
 			mux.HandleFunc("GET "+prefix, func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, prefix+"/", http.StatusMovedPermanently)
@@ -96,16 +143,19 @@ func (h *Handler) Register(mux *http.ServeMux, prefixes ...string) {
 }
 
 type row struct {
-	UID     string   `json:"uid"`
-	FN      string   `json:"fn"`
-	Tels    []string `json:"tels"`
-	Emails  []string `json:"emails"`
-	Org     string   `json:"org"`
-	Bday    string   `json:"bday"`
-	Note    string   `json:"note"`
-	Initial string   `json:"-"`
-	Color   int      `json:"-"`
-	Search  string   `json:"-"`
+	UID        string   `json:"uid"`
+	FN         string   `json:"fn"`
+	Tels       []string `json:"tels"`
+	Emails     []string `json:"emails"`
+	Org        string   `json:"org"`
+	Bday       string   `json:"bday"`
+	Note       string   `json:"note"`
+	Categories []string `json:"categories"`
+	Favorite   bool     `json:"favorite"`
+	Initial    string   `json:"-"`
+	Color      int      `json:"-"`
+	Search     string   `json:"-"`
+	Tags       string   `json:"-"` // 空格分隔，供前端标签筛选
 }
 
 func (h *Handler) currentUser(r *http.Request) string {
@@ -121,6 +171,11 @@ func (h *Handler) currentUser(r *http.Request) string {
 func basePath(r *http.Request) string {
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	for _, suffix := range []string{"/users/create", "/users/reset", "/users/delete", "/users",
+		"/trash/restore", "/trash/purge", "/trash/empty", "/trash",
+		"/snapshot/create", "/snapshot/restore", "/snapshot/delete",
+		"/organize/merge", "/organize/normalize", "/organize/clean-invalid", "/organize",
+		"/shared/save", "/shared/delete", "/shared/config", "/shared",
+		"/devices/create", "/devices/revoke", "/bulk", "/contact/favorite", "/alert/dismiss",
 		"/import", "/export", "/delete", "/sync", "/account", "/contact/save"} {
 		path = strings.TrimSuffix(path, suffix)
 	}
@@ -158,6 +213,12 @@ func (h *Handler) loadRows(user string) (rows []row, bad int, err error) {
 			rw.Emails = card.Emails
 		}
 		rw.Org, rw.Bday, rw.Note = card.Org, card.Bday, card.Note
+		rw.Categories = card.Categories
+		if rw.Categories == nil {
+			rw.Categories = []string{}
+		}
+		rw.Favorite = card.Favorite
+		rw.Tags = strings.Join(card.Categories, " ")
 		runes := []rune(strings.TrimSpace(rw.FN))
 		if len(runes) > 0 {
 			rw.Initial = strings.ToUpper(string(runes[0]))
@@ -169,8 +230,8 @@ func (h *Handler) loadRows(user string) (rows []row, bad int, err error) {
 			sum += int(ch)
 		}
 		rw.Color = sum % 8
-		rw.Search = strings.ToLower(strings.Join(append([]string{rw.FN, rw.Org},
-			append(rw.Tels, rw.Emails...)...), " "))
+		rw.Search = strings.ToLower(strings.Join(append([]string{rw.FN, rw.Org, pinyin.Initials(rw.FN)},
+			append(append(rw.Tels, rw.Emails...), rw.Categories...)...), " "))
 		rows = append(rows, rw)
 	}
 	return rows, bad, nil
@@ -197,6 +258,34 @@ func (h *Handler) index(w http.ResponseWriter, r *http.Request) {
 		data["Notice"] = "联系人已移入回收站。"
 	case "imported":
 		data["Notice"] = "导入完成。"
+	case "bulk-deleted":
+		data["Notice"] = "已批量删除 " + r.URL.Query().Get("n") + " 位联系人（进回收站，可恢复）。"
+	case "bulk-tagged":
+		data["Notice"] = "已为 " + r.URL.Query().Get("n") + " 位联系人打上标签。"
+	}
+	if r.URL.Query().Get("err") == "bulk" {
+		data["Error"] = "请先勾选联系人再操作。"
+	}
+	// 标签集合、生日提醒、批量删除告警
+	tagSet := map[string]bool{}
+	for _, rw := range rows {
+		for _, tag := range rw.Categories {
+			tagSet[tag] = true
+		}
+	}
+	var tags []string
+	for tag := range tagSet {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	data["Tags"] = tags
+	data["Birthdays"] = upcomingBirthdays(rows, time.Now(), 30)
+	if alert, ok := h.Store.GetAlert(user); ok {
+		data["Alert"] = alert.Message
+		data["AlertAt"] = alert.At.Local().Format("2006-01-02 15:04")
+	}
+	if enabled, _ := h.Auth.SharedConfig(); enabled || h.Auth.IsPrimary(user) {
+		data["ShowShared"] = true
 	}
 	if h.Sync != nil {
 		if at, ua, ok := h.Sync.LastSync(user); ok {
@@ -221,12 +310,14 @@ func (h *Handler) saveContact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fields := vcard.Fields{
-		FN:     strings.TrimSpace(r.FormValue("fn")),
-		Tels:   r.Form["tel"],
-		Emails: r.Form["email"],
-		Org:    r.FormValue("org"),
-		Bday:   r.FormValue("bday"),
-		Note:   r.FormValue("note"),
+		FN:         strings.TrimSpace(r.FormValue("fn")),
+		Tels:       r.Form["tel"],
+		Emails:     r.Form["email"],
+		Org:        r.FormValue("org"),
+		Bday:       r.FormValue("bday"),
+		Note:       r.FormValue("note"),
+		Categories: parseTags(r.FormValue("categories")),
+		Favorite:   r.FormValue("favorite") == "on",
 	}
 	if fields.FN == "" {
 		http.Redirect(w, r, base+"/?err=name", http.StatusSeeOther)
@@ -316,6 +407,21 @@ func (h *Handler) deleteContact(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, basePath(r)+"/?ok=deleted", http.StatusSeeOther)
 }
 
+// parseTags 解析标签输入（逗号/空格/顿号分隔）。
+func parseTags(s string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, tag := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == '，' || r == '、' || r == ' ' || r == '\t'
+	}) {
+		if tag != "" && !seen[tag] {
+			seen[tag] = true
+			out = append(out, tag)
+		}
+	}
+	return out
+}
+
 func sanitizeUID(uid string) string {
 	var b strings.Builder
 	for _, ch := range uid {
@@ -332,6 +438,11 @@ func sanitizeUID(uid string) string {
 
 // syncPage 展示同步设置：服务器地址/端口/用户名、设备配置步骤与同步状态。
 func (h *Handler) syncPage(w http.ResponseWriter, r *http.Request) {
+	h.renderSync(w, r, nil)
+}
+
+// renderSync 渲染同步设置页，extra 覆盖/补充模板数据（设备密码生成结果等）。
+func (h *Handler) renderSync(w http.ResponseWriter, r *http.Request, extra map[string]any) {
 	user := h.currentUser(r)
 	rows, bad, err := h.loadRows(user)
 	if err != nil {
@@ -369,6 +480,13 @@ func (h *Handler) syncPage(w http.ResponseWriter, r *http.Request) {
 		data["Error"] = msg
 	}
 	data["HasPassword"] = h.Auth.HasPassword(user)
+	data["Devices"] = h.Auth.ListDevices(user)
+	if enabled, _ := h.Auth.SharedConfig(); enabled || h.Auth.IsPrimary(user) {
+		data["ShowShared"] = true
+	}
+	for k, v := range extra {
+		data[k] = v
+	}
 	if h.Sync != nil {
 		if at, ua, ok := h.Sync.LastSync(user); ok {
 			data["LastSync"] = at.Format("2006-01-02 15:04:05")
@@ -539,7 +657,7 @@ func (h *Handler) usersPage(w http.ResponseWriter, r *http.Request) {
 	}
 	data := map[string]any{
 		"User": user, "Base": basePath(r), "Count": myCount,
-		"Active": "users", "IsAdmin": true, "Users": rows,
+		"Active": "users", "IsAdmin": true, "Users": rows, "ShowShared": true,
 	}
 	switch r.URL.Query().Get("ok") {
 	case "created":

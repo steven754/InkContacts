@@ -29,6 +29,9 @@ import (
 type Device struct {
 	Name           string `json:"name"`
 	PasswordSHA256 string `json:"password_sha256"`
+	// CreatedAt / LastUsedAt 为设备专用密码的创建与最近使用时间（RFC3339，可空）。
+	CreatedAt  string `json:"created_at,omitempty"`
+	LastUsedAt string `json:"last_used_at,omitempty"`
 }
 
 type User struct {
@@ -43,6 +46,10 @@ type User struct {
 
 type fileFormat struct {
 	Users []User `json:"users"`
+	// SharedEnabled / SharedPerms 是家庭共享通讯录开关与成员权限（read/edit），
+	// 由主账号在网页管理；未开启时 CardDAV 不暴露共享集合。
+	SharedEnabled bool              `json:"shared_enabled,omitempty"`
+	SharedPerms   map[string]string `json:"shared_perms,omitempty"`
 }
 
 // Authenticator 持有用户表，做 HTTP Basic Auth 校验。
@@ -53,6 +60,9 @@ type Authenticator struct {
 	order   []string          // 用户顺序，保存 users.json 时保持稳定
 	primary string            // 主账号 ID（默认 admin，可改名）
 	path    string            // users.json 路径，网关新用户自动建档时回写
+
+	sharedEnabled bool
+	sharedPerms   map[string]string // 用户 ID -> read/edit
 }
 
 var (
@@ -140,8 +150,20 @@ func (a *Authenticator) setAdminPassword(password string) error {
 	if _, ok := a.users[id]; !ok {
 		a.order = append([]string{id}, a.order...)
 	}
-	a.users[id] = []Device{{Name: "initial", PasswordSHA256: HashPassword(password)}}
+	a.users[id] = replaceInitial(a.users[id], password)
 	return a.saveLocked()
+}
+
+// replaceInitial 只替换主密码（initial 设备），保留设备专用密码不失效。
+func replaceInitial(devices []Device, password string) []Device {
+	out := []Device{{Name: "initial", PasswordSHA256: HashPassword(password),
+		CreatedAt: time.Now().UTC().Format(time.RFC3339)}}
+	for _, d := range devices {
+		if d.Name != "initial" {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // PrimaryUser 返回主账号 ID（飞牛管理员网关映射与向导重置密码的目标）。
@@ -236,7 +258,7 @@ func (a *Authenticator) ResetUserPassword(id, password string) error {
 	if !exists {
 		return ErrUserNotFound
 	}
-	a.users[id] = []Device{{Name: "initial", PasswordSHA256: HashPassword(password)}}
+	a.users[id] = replaceInitial(old, password)
 	if err := a.saveLocked(); err != nil {
 		a.users[id] = old
 		return err
@@ -325,7 +347,7 @@ func (a *Authenticator) ChangeCredentials(oldID, newID, newPassword string) erro
 	// 先改内存，保存失败则回滚
 	oldDevices := devices
 	if newPassword != "" {
-		devices = []Device{{Name: "initial", PasswordSHA256: HashPassword(newPassword)}}
+		devices = replaceInitial(devices, newPassword)
 	}
 	if a.created == nil {
 		a.created = make(map[string]string)
@@ -368,7 +390,7 @@ func (a *Authenticator) saveLocked() error {
 	if a.path == "" {
 		return nil
 	}
-	f := fileFormat{}
+	f := fileFormat{SharedEnabled: a.sharedEnabled, SharedPerms: a.sharedPerms}
 	for _, id := range a.order {
 		f.Users = append(f.Users, User{ID: id, Primary: id == a.primary,
 			CreatedAt: a.created[id], Devices: a.users[id]})
@@ -403,7 +425,8 @@ func (a *Authenticator) EnsureUser(id string) {
 }
 
 func fromFile(f fileFormat) *Authenticator {
-	a := &Authenticator{users: make(map[string][]Device), created: make(map[string]string)}
+	a := &Authenticator{users: make(map[string][]Device), created: make(map[string]string),
+		sharedEnabled: f.SharedEnabled, sharedPerms: f.SharedPerms}
 	for _, u := range f.Users {
 		if _, dup := a.users[u.ID]; !dup {
 			a.order = append(a.order, u.ID)
@@ -504,16 +527,36 @@ func (a *Authenticator) Authenticate(r *http.Request) (string, bool) {
 		return "", false
 	}
 	hash := HashPassword(password)
-	matched := false
+	matched := ""
 	for _, d := range devices {
 		if subtle.ConstantTimeCompare([]byte(hash), []byte(d.PasswordSHA256)) == 1 {
-			matched = true
+			matched = d.Name
 		}
 	}
-	if !matched {
+	if matched == "" {
 		return "", false
 	}
+	a.touchDevice(user, matched)
 	return user, true
+}
+
+// touchDevice 记录设备密码最近使用时间（节流：1 分钟内不重复写盘）。
+func (a *Authenticator) touchDevice(user, name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	devices := a.users[user]
+	for i, d := range devices {
+		if d.Name != name {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339, d.LastUsedAt); err == nil && time.Since(t) < time.Minute {
+			return
+		}
+		devices[i].LastUsedAt = time.Now().UTC().Format(time.RFC3339)
+		a.users[user] = devices
+		_ = a.saveLocked()
+		return
+	}
 }
 
 // RequireAuth 是中间件：未认证返回 401 并带 WWW-Authenticate 挑战。

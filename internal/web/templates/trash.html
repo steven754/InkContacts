@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>回收站 · 墨联 InkContacts</title>
+{{template "style" .}}
+</head>
+<body>
+<div class="layout">
+{{template "sidebar" .}}
+<main class="main"><div class="wrap">
+  <div class="page-head">
+    <div>
+      <h1>回收站</h1>
+      <p class="desc">删除的联系人在这里保留 30 天，之后自动清理</p>
+    </div>
+    {{if .Trash}}
+    <form method="post" action="{{.Base}}/trash/empty" onsubmit="return confirm('清空回收站？里面的联系人将彻底删除，无法恢复。')">
+      <button class="btn" type="submit">清空回收站</button>
+    </form>
+    {{end}}
+  </div>
+
+  {{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}
+  {{if .Error}}<div class="notice err">{{.Error}}</div>{{end}}
+
+  <div class="section">
+    <h2>已删除的联系人</h2>
+    {{if .Trash}}
+    <div class="card contact-list">
+      {{range .Trash}}
+      <div class="contact">
+        <div class="info">
+          <div class="fn">{{.FN}}</div>
+          <div class="meta"><span>{{if .Meta}}{{.Meta}}{{else}}无电话与邮箱{{end}}</span><span>删除于 {{.DeletedAt}}</span><span>还剩 {{.DaysLeft}} 天自动清理</span></div>
+        </div>
+        <div class="ops" style="opacity:1">
+          <form method="post" action="{{$.Base}}/trash/restore">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <button class="btn btn-sm" type="submit">恢复</button>
+          </form>
+          <form method="post" action="{{$.Base}}/trash/purge" onsubmit="return confirm('彻底删除「{{.FN}}」？无法恢复。')">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <button class="btn btn-sm" type="submit">彻底删除</button>
+          </form>
+        </div>
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <div class="card empty" style="padding:36px 30px">
+      <h2>回收站是空的</h2>
+      <p>在联系人页或手机上删除的联系人会先来到这里，30 天内都能恢复。</p>
+    </div>
+    {{end}}
+  </div>
+
+  <div class="section">
+    <h2>数据快照</h2>
+    <div class="card account-card" style="margin-bottom:14px">
+      <form method="post" action="{{.Base}}/snapshot/create" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <input name="label" placeholder="快照说明（可选，如：换手机前）" style="flex:1;min-width:220px;padding:10px 13px;border:1px solid var(--line);border-radius:10px;background:#fff">
+        <button class="btn btn-primary" type="submit">立即创建快照</button>
+      </form>
+      <p class="muted" style="margin:12px 0 0">系统每天自动创建一份快照并保留最近 7 天。恢复快照会把通讯录整体回到快照时刻，恢复前的状态会自动备份，不用担心误操作。</p>
+    </div>
+    {{if .Snapshots}}
+    <div class="card contact-list">
+      {{range .Snapshots}}
+      <div class="contact">
+        <div class="info">
+          <div class="fn">{{.Label}}{{if .Auto}}<span class="org">自动</span>{{end}}</div>
+          <div class="meta"><span>{{.Created}}</span><span>共 {{.Count}} 位联系人</span></div>
+        </div>
+        <div class="ops" style="opacity:1">
+          <form method="post" action="{{$.Base}}/snapshot/restore" onsubmit="return confirm('恢复到这份快照？当前通讯录会先自动备份，再整体回到快照时刻。')">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <button class="btn btn-sm" type="submit">恢复</button>
+          </form>
+          <form method="post" action="{{$.Base}}/snapshot/delete" onsubmit="return confirm('删除这份快照？')">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <button class="btn btn-sm" type="submit">删除</button>
+          </form>
+        </div>
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <p class="muted">还没有快照。点上方按钮创建第一份，或等今晚的每日自动快照。</p>
+    {{end}}
+  </div>
+</div></main>
+</div>
+</body>
+</html>

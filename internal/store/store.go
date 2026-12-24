@@ -52,8 +52,12 @@ func ETagOf(data []byte) string {
 	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
+// SharedUser 是家庭共享通讯录的存储伪用户（目录 __shared__），普通账号名
+// 不允许下划线开头，因此不会与真实用户冲突。
+const SharedUser = "__shared__"
+
 func validate(user, uid string) error {
-	if !safeName.MatchString(user) || strings.Contains(user, "..") {
+	if user != SharedUser && (!safeName.MatchString(user) || strings.Contains(user, "..")) {
 		return fmt.Errorf("invalid user %q", user)
 	}
 	if uid != "" && (!safeName.MatchString(uid) || strings.Contains(uid, "..")) {
@@ -148,7 +152,11 @@ func (s *Store) Put(user, uid string, data []byte) (Contact, error) {
 	if err := os.Rename(tmp, s.path(user, uid)); err != nil {
 		return Contact{}, err
 	}
-	return s.readLocked(user, uid)
+	c, err := s.readLocked(user, uid)
+	if err == nil {
+		s.journalLocked(user, uid, "put", c.ETag)
+	}
+	return c, err
 }
 
 // Delete 把联系人移入回收站（带时间戳），不真删。
@@ -169,7 +177,11 @@ func (s *Store) Delete(user, uid string) error {
 	}
 	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
 	dst := filepath.Join(s.trashDir(user), uid+"."+stamp+".vcf")
-	return os.Rename(src, dst)
+	if err := os.Rename(src, dst); err != nil {
+		return err
+	}
+	s.journalLocked(user, uid, "delete", "")
+	return nil
 }
 
 // CTag 返回集合的变更标记：全部联系人 UID+ETag 的哈希，内容变则变。

@@ -1,44 +1,53 @@
-# 墨联 InkContacts 架构说明（一期骨架）
+# 墨联 InkContacts 架构说明
 
 ## 结构
 
 ```
-cmd/inkcontacts/     入口：监听 INK_ADDR（默认 :8080），数据目录 INK_DATA（默认 ./data）
-internal/store/      文件存储：每用户一目录，联系人 .vcf 文件，删除进回收站
-internal/auth/       设备密码认证：users.json（SHA-256 哈希）+ HTTP Basic Auth
-internal/carddav/    CardDAV 最小实现（iPhone 优先）
-internal/web/        网页管理界面（embed 内嵌 HTML/CSS/JS，墨联品牌改版：侧边栏布局、联系人卡片、搜索、新建/编辑弹窗）
-internal/vcard/      vCard 解析小工具（FN/TEL/EMAIL/UID，多卡拆分）
+cmd/inkcontacts/     入口：TCP（CardDAV+直连网页）+ Unix Socket（飞牛统一网关）双监听，每日维护任务
+internal/store/      文件存储：每用户一目录，联系人 .vcf，回收站/快照/变更日志/告警
+internal/auth/       认证：users.json（主密码+设备专用密码哈希、主账号、共享权限）+ Basic Auth + 网关身份
+internal/carddav/    CardDAV：服务发现、增量 sync-collection、批量删除保护、共享集合
+internal/web/        网页管理（embed 内嵌）：联系人/智能整理/家庭共享/回收站/同步设置/用户管理
+internal/vcard/      vCard 解析与编辑（保留未知字段，标签 CATEGORIES、收藏 X-FAVORITE）
+internal/organize/   智能整理逻辑：号码规范化、重复检测、合并、无效筛选
+internal/pinyin/     常用汉字拼音首字母映射（拼音检索）
 ```
 
-只用 Go 标准库、零外部依赖，方便打包为飞牛 FPK（x86_64 / ARM64 交叉编译见 Makefile）。
+只用 Go 标准库、零外部依赖，方便打包为飞牛 FPK（x86_64 / ARM64）。
 
 ## 数据布局
 
 ```
 data/
-  users.json                       用户与设备密码哈希
-  <user>/contacts/<uid>.vcf        联系人（ETag 为内容 SHA-256）
-  <user>/trash/<uid>.<时间戳>.vcf  回收站（删除不真删）
+  users.json                        用户、设备密码哈希、共享开关与权限
+  <user>/contacts/<uid>.vcf         私人联系人（ETag 为内容 SHA-256）
+  <user>/trash/<uid>.<时间戳>.vcf   回收站（30 天自动清理）
+  <user>/snapshots/<id>/            数据快照（每日自动保留 7 天 + 手动）
+  <user>/journal.log                变更日志（增量同步 sync-token 与删除墓碑）
+  <user>/alert.json                 批量删除保护告警（首页展示）
+  __shared__/contacts/...           家庭共享通讯录（伪用户目录）
 ```
 
-多用户隔离：CardDAV 与网页都只能访问认证用户自己的目录。主账号可在网页「用户管理」页建号/重置密码/删用户（普通用户访问 403）；users.json 含 `primary` 主账号标记与 `created_at` 创建时间。
+多用户隔离：CardDAV 与网页只能访问认证用户自己的目录；共享通讯录按
+users.json 中权限（read/edit）访问，主账号管理。CardDAV 路径：
+`/dav/addressbooks/<user>/default/` 私人集合，`.../shared/` 共享集合。
 
-## 一期范围
+## 关键机制
 
-- CardDAV 服务发现（`/.well-known/carddav` → principal → addressbook-home-set → 默认通讯录）
-- PROPFIND / REPORT（addressbook-query、sync-collection 基础版）/ GET / PUT / DELETE
-- PUT 前置条件校验（If-Match / If-None-Match → 412）
-- 网页：联系人列表/搜索、新建/编辑（多电话多邮箱、公司、生日、备注；编辑基于原 vCard 保留 UID 与未知字段）、导入 .vcf（多卡）、导出全部、删除进回收站
-- 首次启动自动生成 admin 用户并在日志打印随机初始设备密码
+- **增量同步**：Put/Delete/恢复/快照恢复都追加 journal.log，seq 作 sync-token；
+  sync-collection 带令牌只返回变更与 404 墓碑，无令牌全量。
+- **批量删除保护**：CardDAV 删除滑动窗口计数，1 分钟内删超过 20 个或超过
+  窗口开始时总数 30%（且至少 5 个）拦截后续删除并写告警；网页多选删除不受限。
+- **每日维护**：启动及每小时检查——每用户每日自动快照（保留 7 天）、回收站过期清理。
+- **设备密码**：主密码（initial）+ 每设备独立密码，单独吊销，记录最近使用；
+  改主密码保留设备密码。
+- **智能整理**：并查集按相同电话/邮箱/同名电话相似聚类，合并前自动快照，
+  被合并者进回收站；号码规范化与无效清理同理可撤销。
 
 ## 已知限制
 
-- **HTTPS 证书**：iPhone 添加 CardDAV 账户对证书挑剔，自签名基本过不了；正式使用需 PassNAT + 域名 + 正规证书，或在飞牛网关后以 HTTPS 暴露。一期服务本身只监听 HTTP。
-- **飞牛网关认证待接入**：管理界面暂用设备密码 Basic Auth；接入飞牛统一网关后应改用网关传入的用户身份，设备密码只用于 CardDAV 同步。
-- sync-collection 为基础版：每次返回全部联系人，不做增量差异与删除墓碑；getctag/sync-token 为内容哈希。
-- 只有一个默认通讯录（default），暂无多通讯录、家庭共享、去重合并、快照恢复（规划在二、三期）。
-- vCard 原样存储，不做 3.0/4.0 转换；分组、头像等字段透传但网页不展示。
-- users.json 需手动编辑增删用户/设备（密码哈希可用 `printf %s 密码 | sha256sum` 生成）。
-
-- 网页「同步设置 → 账号设置」可修改用户名与同步密码（需验证当前密码）；users.json 中 `primary` 标记主账号，飞牛管理员网关映射与应用设置重置密码都跟随主账号，改名时数据目录一并迁移
+- **HTTPS**：服务本身只监听 HTTP，iOS 对明文 CardDAV 挑剔；外网同步需
+  域名证书/PassNAT/穿透 HTTPS（同步设置页有提醒）。
+- vCard 原样存储，不做 3.0/4.0 转换；头像等字段透传，网页以首字头像展示。
+- 拼音首字母只覆盖常用字，未收录汉字不参与拼音检索（姓名搜索不受影响）。
+- CSV 导入导出、联系人修改历史、同步冲突细化尚未做。
