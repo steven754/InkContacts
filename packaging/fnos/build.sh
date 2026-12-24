@@ -1,6 +1,9 @@
 #!/bin/bash
-# 构建飞牛 fnOS FPK 安装包（x86 / arm 各一个，未签名，仅供手动安装测试）。
+# 构建飞牛 fnOS FPK 安装包（x86 / arm 各一个）。
 # 用法：packaging/fnos/build.sh
+#   默认未签名（--nosign，仅供手动安装测试），产物 InkContacts-<版本>-<架构>.fpk
+#   签名构建（上传开发者中心）：FNPACK_KEY=/path/developer.key FNPACK_CRT=/path/developer.crt packaging/fnos/build.sh
+#   签名产物 InkContacts-<版本>-<架构>-signed.fpk。证书/私钥只经环境变量传入，切勿提交进仓库。
 # 依赖：Go 工具链（GO 环境变量可指定）、curl（首次下载 fnpack 时）
 set -euo pipefail
 
@@ -45,9 +48,16 @@ build_one() {
     (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" "$GO" build -trimpath -ldflags='-s -w' -o "$stage/app/inkcontacts" ./cmd/inkcontacts)
     chmod +x "$stage/app/inkcontacts"
     # fnpack 输出 <appname>.fpk 到当前目录
-    (cd "$DIST" && "$FNPACK" build --nosign -d "$stage")
-    mv "$DIST/inkcontacts.fpk" "$DIST/InkContacts-$VERSION-$platform.fpk"
-    echo "生成 $DIST/InkContacts-$VERSION-$platform.fpk"
+    # 传了 FNPACK_KEY/FNPACK_CRT 则签名构建，否则未签名
+    local suffix=""
+    if [ -n "${FNPACK_KEY:-}" ] && [ -n "${FNPACK_CRT:-}" ]; then
+        (cd "$DIST" && "$FNPACK" build --key "$FNPACK_KEY" --cert "$FNPACK_CRT" -d "$stage")
+        suffix="-signed"
+    else
+        (cd "$DIST" && "$FNPACK" build --nosign -d "$stage")
+    fi
+    mv "$DIST/inkcontacts.fpk" "$DIST/InkContacts-$VERSION-$platform$suffix.fpk"
+    echo "生成 $DIST/InkContacts-$VERSION-$platform$suffix.fpk"
 }
 
 build_one x86 amd64
