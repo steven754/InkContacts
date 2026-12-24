@@ -413,7 +413,7 @@ func (h *Handler) handleContact(w http.ResponseWriter, r *http.Request, user, ow
 				return
 			}
 		}
-		if err := h.Store.Delete(owner, uid); errors.Is(err, store.ErrNotFound) {
+		if err := h.Store.DeleteWithSource(owner, uid, "carddav"); errors.Is(err, store.ErrNotFound) {
 			http.NotFound(w, r)
 			return
 		} else if err != nil {
@@ -451,7 +451,7 @@ func (h *Handler) putContact(w http.ResponseWriter, r *http.Request, owner, uid 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	c, err := h.Store.Put(owner, uid, data)
+	c, err := h.Store.PutWithSource(owner, uid, data, "carddav")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

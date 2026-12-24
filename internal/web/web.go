@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/steven754/InkContacts/internal/auth"
+	"github.com/steven754/InkContacts/internal/csvio"
 	"github.com/steven754/InkContacts/internal/pinyin"
 	"github.com/steven754/InkContacts/internal/store"
 	"github.com/steven754/InkContacts/internal/vcard"
@@ -44,6 +45,9 @@ var organizeHTML string
 //go:embed templates/shared.html
 var sharedHTML string
 
+//go:embed templates/detail.html
+var detailHTML string
+
 // SyncInfoProvider 提供最近一次 CardDAV 同步信息（由 carddav.Handler 实现）。
 type SyncInfoProvider interface {
 	LastSync(user string) (time.Time, string, bool)
@@ -64,6 +68,7 @@ type Handler struct {
 	trashTmpl    *template.Template
 	organizeTmpl *template.Template
 	sharedTmpl   *template.Template
+	detailTmpl   *template.Template
 }
 
 func New(s *store.Store, a *auth.Authenticator) (*Handler, error) {
@@ -91,8 +96,12 @@ func New(s *store.Store, a *auth.Authenticator) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	detailTmpl, err := template.New("detail").Parse(layoutHTML + detailHTML)
+	if err != nil {
+		return nil, err
+	}
 	return &Handler{Store: s, Auth: a, tmpl: tmpl, syncTmpl: syncTmpl, usersTmpl: usersTmpl,
-		trashTmpl: trashTmpl, organizeTmpl: organizeTmpl, sharedTmpl: sharedTmpl}, nil
+		trashTmpl: trashTmpl, organizeTmpl: organizeTmpl, sharedTmpl: sharedTmpl, detailTmpl: detailTmpl}, nil
 }
 
 // Register 把网页路由挂到 mux（/、/import、/export、/delete）。
@@ -127,6 +136,8 @@ func (h *Handler) Register(mux *http.ServeMux, prefixes ...string) {
 		mux.HandleFunc("POST "+prefix+"/organize/clean-invalid", h.Auth.RequireAuth(h.organizeCleanInvalid))
 		mux.HandleFunc("POST "+prefix+"/bulk", h.Auth.RequireAuth(h.bulkAction))
 		mux.HandleFunc("POST "+prefix+"/contact/favorite", h.Auth.RequireAuth(h.toggleFavorite))
+		mux.HandleFunc("GET "+prefix+"/contact", h.Auth.RequireAuth(h.detailPage))
+		mux.HandleFunc("GET "+prefix+"/contact/photo", h.Auth.RequireAuth(h.contactPhoto))
 		mux.HandleFunc("POST "+prefix+"/alert/dismiss", h.Auth.RequireAuth(h.dismissAlert))
 		mux.HandleFunc("POST "+prefix+"/devices/create", h.Auth.RequireAuth(h.deviceCreate))
 		mux.HandleFunc("POST "+prefix+"/devices/revoke", h.Auth.RequireAuth(h.deviceRevoke))
@@ -145,6 +156,10 @@ func (h *Handler) Register(mux *http.ServeMux, prefixes ...string) {
 type row struct {
 	UID        string   `json:"uid"`
 	FN         string   `json:"fn"`
+	Nickname   string   `json:"nickname"`
+	Title      string   `json:"title"`
+	Address    string   `json:"address"`
+	HasPhoto   bool     `json:"hasPhoto"`
 	Tels       []string `json:"tels"`
 	Emails     []string `json:"emails"`
 	Org        string   `json:"org"`
@@ -176,6 +191,7 @@ func basePath(r *http.Request) string {
 		"/organize/merge", "/organize/normalize", "/organize/clean-invalid", "/organize",
 		"/shared/save", "/shared/delete", "/shared/config", "/shared",
 		"/devices/create", "/devices/revoke", "/bulk", "/contact/favorite", "/alert/dismiss",
+		"/contact/photo", "/contact",
 		"/import", "/export", "/delete", "/sync", "/account", "/contact/save"} {
 		path = strings.TrimSuffix(path, suffix)
 	}
@@ -213,6 +229,8 @@ func (h *Handler) loadRows(user string) (rows []row, bad int, err error) {
 			rw.Emails = card.Emails
 		}
 		rw.Org, rw.Bday, rw.Note = card.Org, card.Bday, card.Note
+		rw.Nickname, rw.Title, rw.Address = card.Nickname, card.Title, card.Address
+		rw.HasPhoto = card.Photo != ""
 		rw.Categories = card.Categories
 		if rw.Categories == nil {
 			rw.Categories = []string{}
@@ -230,7 +248,7 @@ func (h *Handler) loadRows(user string) (rows []row, bad int, err error) {
 			sum += int(ch)
 		}
 		rw.Color = sum % 8
-		rw.Search = strings.ToLower(strings.Join(append([]string{rw.FN, rw.Org, pinyin.Initials(rw.FN)},
+		rw.Search = strings.ToLower(strings.Join(append([]string{rw.FN, rw.Nickname, rw.Org, rw.Title, rw.Address, pinyin.Initials(rw.FN), pinyin.Initials(rw.Nickname)},
 			append(append(rw.Tels, rw.Emails...), rw.Categories...)...), " "))
 		rows = append(rows, rw)
 	}
@@ -260,6 +278,8 @@ func (h *Handler) index(w http.ResponseWriter, r *http.Request) {
 		data["Notice"] = "导入完成。"
 	case "bulk-deleted":
 		data["Notice"] = "已批量删除 " + r.URL.Query().Get("n") + " 位联系人（进回收站，可恢复）。"
+	case "bulk-shared":
+		data["Notice"] = "已把 " + r.URL.Query().Get("n") + " 位联系人复制到家庭共享通讯录。"
 	case "bulk-tagged":
 		data["Notice"] = "已为 " + r.URL.Query().Get("n") + " 位联系人打上标签。"
 	}
@@ -305,19 +325,38 @@ func (h *Handler) index(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) saveContact(w http.ResponseWriter, r *http.Request) {
 	user := h.currentUser(r)
 	base := basePath(r)
+	// 头像上传走 multipart；普通表单 ParseMultipartForm 会报错，忽略后 ParseForm 兜底
+	_ = r.ParseMultipartForm(12 << 20)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	fields := vcard.Fields{
 		FN:         strings.TrimSpace(r.FormValue("fn")),
+		Nickname:   r.FormValue("nickname"),
 		Tels:       r.Form["tel"],
 		Emails:     r.Form["email"],
 		Org:        r.FormValue("org"),
+		Title:      r.FormValue("title"),
+		Address:    r.FormValue("address"),
 		Bday:       r.FormValue("bday"),
 		Note:       r.FormValue("note"),
 		Categories: parseTags(r.FormValue("categories")),
 		Favorite:   r.FormValue("favorite") == "on",
+	}
+	if r.FormValue("remove_photo") == "on" {
+		fields.PhotoSet = true
+		fields.Photo = ""
+	}
+	if file, header, err := r.FormFile("photo"); err == nil && header.Size > 0 {
+		photo, err := processAvatar(file)
+		file.Close()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		fields.PhotoSet = true
+		fields.Photo = photo
 	}
 	if fields.FN == "" {
 		http.Redirect(w, r, base+"/?err=name", http.StatusSeeOther)
@@ -341,17 +380,17 @@ func (h *Handler) saveContact(w http.ResponseWriter, r *http.Request) {
 		}
 		data = vcard.Update(string(existing.Data), uid, fields)
 	}
-	if _, err := h.Store.Put(user, uid, []byte(data)); err != nil {
+	if _, err := h.Store.PutWithSource(user, uid, []byte(data), "web"); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	http.Redirect(w, r, base+"/?ok=saved", http.StatusSeeOther)
 }
 
-// importVCF 导入 .vcf 文件（可含多张卡片）；无 UID 的卡片按内容哈希生成 UID。
+// importVCF 导入 .vcf（可含多张卡片）或 .csv 文件；无 UID 的卡片按内容哈希生成 UID。
 func (h *Handler) importVCF(w http.ResponseWriter, r *http.Request) {
 	user := h.currentUser(r)
-	file, _, err := r.FormFile("file")
+	file, header, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, "missing file", http.StatusBadRequest)
 		return
@@ -362,13 +401,34 @@ func (h *Handler) importVCF(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if strings.HasSuffix(strings.ToLower(header.Filename), ".csv") {
+		fieldsList, err := csvio.Parse(data)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		for _, fields := range fieldsList {
+			var b [8]byte
+			if _, err := rand.Read(b[:]); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			uid := "csv-" + hex.EncodeToString(b[:])
+			if _, err := h.Store.PutWithSource(user, uid, []byte(vcard.New(uid, fields)), "import"); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		http.Redirect(w, r, basePath(r)+"/?ok=imported", http.StatusSeeOther)
+		return
+	}
 	for _, card := range vcard.Parse(string(data)) {
 		uid := sanitizeUID(card.UID)
 		if uid == "" {
 			sum := sha256.Sum256([]byte(card.Raw))
 			uid = "imported-" + hex.EncodeToString(sum[:8])
 		}
-		if _, err := h.Store.Put(user, uid, []byte(card.Raw)); err != nil {
+		if _, err := h.Store.PutWithSource(user, uid, []byte(card.Raw), "import"); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -381,6 +441,18 @@ func (h *Handler) exportVCF(w http.ResponseWriter, r *http.Request) {
 	contacts, err := h.Store.List(user)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if r.URL.Query().Get("format") == "csv" {
+		var cards []vcard.Card
+		for _, c := range contacts {
+			if parsed := vcard.Parse(string(c.Data)); len(parsed) > 0 {
+				cards = append(cards, parsed[0])
+			}
+		}
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="inkcontacts.csv"`)
+		_ = csvio.Write(w, cards)
 		return
 	}
 	w.Header().Set("Content-Type", "text/vcard; charset=utf-8")
@@ -400,7 +472,7 @@ func (h *Handler) deleteContact(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing uid", http.StatusBadRequest)
 		return
 	}
-	if err := h.Store.Delete(user, uid); err != nil {
+	if err := h.Store.DeleteWithSource(user, uid, "web"); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

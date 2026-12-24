@@ -252,12 +252,12 @@ func (h *Handler) organizeMerge(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, base+"/organize?err=1", http.StatusSeeOther)
 		return
 	}
-	if _, err := h.Store.Put(user, keepUID, []byte(vcard.Update(string(keep.Data), keepUID, fields))); err != nil {
+	if _, err := h.Store.PutWithSource(user, keepUID, []byte(vcard.Update(string(keep.Data), keepUID, fields)), "web"); err != nil {
 		http.Redirect(w, r, base+"/organize?err=1", http.StatusSeeOther)
 		return
 	}
 	for _, uid := range mergedUIDs {
-		_ = h.Store.Delete(user, uid) // 进回收站，可恢复
+		_ = h.Store.DeleteWithSource(user, uid, "web") // 进回收站，可恢复
 	}
 	http.Redirect(w, r, base+"/organize?ok=merged", http.StatusSeeOther)
 }
@@ -289,7 +289,7 @@ func (h *Handler) organizeNormalize(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		_, _ = h.Store.Put(user, it.UID, []byte(vcard.Update(string(c.Data), it.UID, fields)))
+		_, _ = h.Store.PutWithSource(user, it.UID, []byte(vcard.Update(string(c.Data), it.UID, fields)), "web")
 	}
 	http.Redirect(w, r, base+"/organize?ok=normalized", http.StatusSeeOther)
 }
@@ -304,7 +304,7 @@ func (h *Handler) organizeCleanInvalid(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, it := range items {
 		if organize.IsInvalid(it.Card) {
-			_ = h.Store.Delete(user, it.UID)
+			_ = h.Store.DeleteWithSource(user, it.UID, "web")
 		}
 	}
 	http.Redirect(w, r, base+"/organize?ok=cleaned", http.StatusSeeOther)
@@ -312,7 +312,8 @@ func (h *Handler) organizeCleanInvalid(w http.ResponseWriter, r *http.Request) {
 
 func cardToFields(c vcard.Card) vcard.Fields {
 	return vcard.Fields{
-		FN: c.FN, Tels: c.Tels, Emails: c.Emails, Org: c.Org,
+		FN: c.FN, Nickname: c.Nickname, Tels: c.Tels, Emails: c.Emails, Org: c.Org,
+		Title: c.Title, Address: c.Address,
 		Bday: c.Bday, Note: c.Note, Categories: c.Categories, Favorite: c.Favorite,
 	}
 }
@@ -336,7 +337,7 @@ func (h *Handler) bulkAction(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "delete":
 		for _, uid := range uids {
-			_ = h.Store.Delete(user, uid)
+			_ = h.Store.DeleteWithSource(user, uid, "web")
 		}
 		http.Redirect(w, r, base+"/?ok=bulk-deleted&n="+strconv.Itoa(len(uids)), http.StatusSeeOther)
 	case "tag":
@@ -363,10 +364,26 @@ func (h *Handler) bulkAction(w http.ResponseWriter, r *http.Request) {
 			}
 			if !found {
 				fields.Categories = append(fields.Categories, tag)
-				_, _ = h.Store.Put(user, uid, []byte(vcard.Update(string(c.Data), uid, fields)))
+				_, _ = h.Store.PutWithSource(user, uid, []byte(vcard.Update(string(c.Data), uid, fields)), "web")
 			}
 		}
 		http.Redirect(w, r, base+"/?ok=bulk-tagged&n="+strconv.Itoa(len(uids)), http.StatusSeeOther)
+	case "move-shared":
+		// 批量移动（复制）到家庭共享通讯录：需共享可编辑权限
+		if h.Auth.SharedPerm(user) != "edit" {
+			http.Redirect(w, r, base+"/?err=bulk", http.StatusSeeOther)
+			return
+		}
+		_ = h.Store.EnsureUserDir(store.SharedUser)
+		n := 0
+		for _, uid := range uids {
+			if c, err := h.Store.Get(user, uid); err == nil {
+				if _, err := h.Store.PutWithSource(store.SharedUser, uid, c.Data, "web"); err == nil {
+					n++
+				}
+			}
+		}
+		http.Redirect(w, r, base+"/?ok=bulk-shared&n="+strconv.Itoa(n), http.StatusSeeOther)
 	case "export":
 		w.Header().Set("Content-Type", "text/vcard; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="inkcontacts-selected.vcf"`)
@@ -398,7 +415,11 @@ func (h *Handler) toggleFavorite(w http.ResponseWriter, r *http.Request) {
 	}
 	fields := cardToFields(cards[0])
 	fields.Favorite = !fields.Favorite
-	_, _ = h.Store.Put(user, uid, []byte(vcard.Update(string(c.Data), uid, fields)))
+	_, _ = h.Store.PutWithSource(user, uid, []byte(vcard.Update(string(c.Data), uid, fields)), "web")
+	if r.FormValue("return") == "detail" {
+		http.Redirect(w, r, basePath(r)+"/contact?uid="+uid, http.StatusSeeOther)
+		return
+	}
 	http.Redirect(w, r, basePath(r)+"/", http.StatusSeeOther)
 }
 
@@ -513,12 +534,15 @@ func (h *Handler) sharedSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fields := vcard.Fields{
-		FN:     strings.TrimSpace(r.FormValue("fn")),
-		Tels:   r.Form["tel"],
-		Emails: r.Form["email"],
-		Org:    r.FormValue("org"),
-		Bday:   r.FormValue("bday"),
-		Note:   r.FormValue("note"),
+		FN:       strings.TrimSpace(r.FormValue("fn")),
+		Nickname: r.FormValue("nickname"),
+		Tels:     r.Form["tel"],
+		Emails:   r.Form["email"],
+		Org:      r.FormValue("org"),
+		Title:    r.FormValue("title"),
+		Address:  r.FormValue("address"),
+		Bday:     r.FormValue("bday"),
+		Note:     r.FormValue("note"),
 	}
 	if fields.FN == "" {
 		http.Redirect(w, r, base+"/shared?err=1", http.StatusSeeOther)
@@ -542,7 +566,7 @@ func (h *Handler) sharedSave(w http.ResponseWriter, r *http.Request) {
 		}
 		data = vcard.Update(string(existing.Data), uid, fields)
 	}
-	if _, err := h.Store.Put(store.SharedUser, uid, []byte(data)); err != nil {
+	if _, err := h.Store.PutWithSource(store.SharedUser, uid, []byte(data), "web"); err != nil {
 		http.Redirect(w, r, base+"/shared?err=1", http.StatusSeeOther)
 		return
 	}
@@ -556,7 +580,7 @@ func (h *Handler) sharedDelete(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, base+"/shared?err=1", http.StatusSeeOther)
 		return
 	}
-	_ = h.Store.Delete(store.SharedUser, sanitizeUID(r.FormValue("uid")))
+	_ = h.Store.DeleteWithSource(store.SharedUser, sanitizeUID(r.FormValue("uid")), "web")
 	http.Redirect(w, r, base+"/shared?ok=deleted", http.StatusSeeOther)
 }
 

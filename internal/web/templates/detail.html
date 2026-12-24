@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Card.FN}} · 墨联 InkContacts</title>
+{{template "style" .}}
+<style>
+.detail-head{display:flex;align-items:center;gap:20px;padding:24px 26px;margin-bottom:18px}
+.detail-avatar{width:84px;height:84px;flex:0 0 84px;border-radius:50%;object-fit:cover;box-shadow:inset 0 0 0 2px rgba(255,247,234,.28)}
+.detail-avatar-fallback{width:84px;height:84px;flex:0 0 84px;border-radius:50%;color:#fff7ea;display:flex;align-items:center;justify-content:center;font-size:34px;font-weight:600;font-family:"Songti SC","STSong","SimSun",serif}
+.detail-head h1{margin:0;font-size:24px;color:var(--ink);display:flex;align-items:center;gap:10px}
+.detail-head .sub{color:var(--muted);margin-top:4px;font-size:14px}
+.detail-head .actions{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+.kv-card{padding:8px 26px;margin-bottom:18px}
+.kv{display:flex;gap:16px;padding:13px 0;border-bottom:1px solid var(--line-2)}
+.kv:last-child{border-bottom:none}
+.kv .k{width:84px;flex:0 0 84px;color:var(--muted);font-size:13.5px;padding-top:1px}
+.kv .v{flex:1;min-width:0;color:var(--ink);word-break:break-word;white-space:pre-wrap}
+.hist-card{padding:8px 26px}
+.hist{display:flex;gap:14px;padding:11px 0;border-bottom:1px solid var(--line-2);font-size:14px;align-items:center}
+.hist:last-child{border-bottom:none}
+.hist .at{color:var(--muted);font-family:ui-monospace,Menlo,monospace;font-size:13px;flex:0 0 118px}
+.hist .op{font-weight:600;color:var(--ink-2)}
+.hist .src{color:var(--muted);background:#f0e8d4;border-radius:99px;padding:1px 10px;font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="layout">
+{{template "sidebar" .}}
+<main class="main"><div class="wrap">
+  <p style="margin:0 0 14px"><a href="{{.Base}}/">← 返回联系人</a></p>
+  {{if .Notice}}<div class="notice ok">{{.Notice}}</div>{{end}}
+
+  <div class="card detail-head">
+    {{if .HasPhoto}}<img class="detail-avatar" src="{{.Base}}/contact/photo?uid={{.UID}}" alt="头像">
+    {{else}}<div class="detail-avatar-fallback avatar c{{.Row.Color}}">{{.Row.Initial}}</div>{{end}}
+    <div>
+      <h1>{{.Card.FN}}{{if .Card.Favorite}}<span style="color:#e0a81c" title="收藏">★</span>{{end}}</h1>
+      <div class="sub">
+        {{if .Card.Nickname}}「{{.Card.Nickname}}」{{end}}
+        {{if .Card.Org}}{{.Card.Org}}{{end}}{{if and .Card.Org .Card.Title}} · {{end}}{{if .Card.Title}}{{.Card.Title}}{{end}}
+      </div>
+      {{if .Card.Categories}}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">{{range .Card.Categories}}<span class="tag-chip">{{.}}</span>{{end}}</div>{{end}}
+    </div>
+    <div class="actions">
+      <a class="btn btn-primary" href="{{.Base}}/?edit={{.UID}}">编辑</a>
+      <form method="post" action="{{.Base}}/contact/favorite">
+        <input type="hidden" name="uid" value="{{.UID}}">
+        <input type="hidden" name="return" value="detail">
+        <button class="btn" type="submit">{{if .Card.Favorite}}取消收藏{{else}}收藏{{end}}</button>
+      </form>
+      <form method="post" action="{{.Base}}/delete" onsubmit="return confirm('删除「{{.Card.FN}}」？删除后进入回收站，手机端也会同步删除。')">
+        <input type="hidden" name="uid" value="{{.UID}}">
+        <button class="btn" type="submit" style="color:var(--seal)">删除</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="card kv-card">
+    {{range .Card.Tels}}<div class="kv"><div class="k">电话</div><div class="v">{{.}}</div></div>{{end}}
+    {{range .Card.Emails}}<div class="kv"><div class="k">邮箱</div><div class="v">{{.}}</div></div>{{end}}
+    {{if .Card.Nickname}}<div class="kv"><div class="k">昵称</div><div class="v">{{.Card.Nickname}}</div></div>{{end}}
+    {{if .Card.Org}}<div class="kv"><div class="k">公司</div><div class="v">{{.Card.Org}}</div></div>{{end}}
+    {{if .Card.Title}}<div class="kv"><div class="k">职位</div><div class="v">{{.Card.Title}}</div></div>{{end}}
+    {{if .Card.Address}}<div class="kv"><div class="k">地址</div><div class="v">{{.Card.Address}}</div></div>{{end}}
+    {{if .Card.Bday}}<div class="kv"><div class="k">生日</div><div class="v">{{.Card.Bday}}</div></div>{{end}}
+    {{if .Card.Note}}<div class="kv"><div class="k">备注</div><div class="v">{{.Card.Note}}</div></div>{{end}}
+    {{if and (not .Card.Tels) (not .Card.Emails) (not .Card.Address) (not .Card.Note)}}
+    <div class="kv"><div class="v" style="color:var(--muted)">暂无更多信息，点「编辑」补充。</div></div>{{end}}
+  </div>
+
+  <div class="section">
+    <h2>修改历史</h2>
+    <div class="card hist-card">
+      {{if .History}}
+      {{range .History}}<div class="hist"><span class="at">{{.At}}</span><span class="op">{{.Op}}</span><span class="src">{{.Source}}</span>{{if .Name}}<span style="color:var(--muted)">{{.Name}}</span>{{end}}</div>{{end}}
+      {{else}}
+      <div class="hist"><span style="color:var(--muted)">暂无记录（0.4.1 起的新变更会记录在这里）</span></div>
+      {{end}}
+    </div>
+  </div>
+</div></main>
+</div>
+</body>
+</html>

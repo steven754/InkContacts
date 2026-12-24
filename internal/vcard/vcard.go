@@ -5,13 +5,17 @@ import "strings"
 
 // Card 是一张解析后的 vCard（只提取一期需要的字段，Raw 保留原文）。
 type Card struct {
-	UID    string
-	FN     string
-	Tels   []string
-	Emails []string
-	Org    string
-	Bday   string // 归一化为 YYYY-MM-DD（可解析时）
-	Note   string
+	UID      string
+	FN       string
+	Tels     []string
+	Emails   []string
+	Org      string
+	Title    string // 职位（TITLE）
+	Nickname string // 昵称（NICKNAME）
+	Address  string // 地址（ADR 各分量拼成一行）
+	Bday     string // 归一化为 YYYY-MM-DD（可解析时）
+	Note     string
+	Photo    string // 头像 data URI（data:image/jpeg;base64,...），无头像为空
 	// Categories 是标签（CATEGORIES，逗号分隔）；Favorite 是收藏星标（X-FAVORITE:1）。
 	Categories []string
 	Favorite   bool
@@ -65,6 +69,23 @@ func Parse(data string) []Card {
 				c.Tels = append(c.Tels, unescapeValue(value))
 			case "EMAIL":
 				c.Emails = append(c.Emails, unescapeValue(value))
+			case "TITLE":
+				c.Title = unescapeValue(value)
+			case "NICKNAME":
+				// NICKNAME 可逗号分隔多个，展示取第一个
+				c.Nickname = strings.TrimSpace(strings.Split(unescapeValue(value), ",")[0])
+			case "ADR":
+				c.Address = parseADR(value)
+			case "PHOTO":
+				c.Photo = parsePhoto(line, value)
+			case "CATEGORIES":
+				for _, tag := range strings.Split(value, ",") {
+					if tag = strings.TrimSpace(unescapeValue(tag)); tag != "" {
+						c.Categories = append(c.Categories, tag)
+					}
+				}
+			case "X-FAVORITE":
+				c.Favorite = value == "1" || strings.EqualFold(value, "true")
 			case "ORG":
 				// ORG 可能是「公司;部门」，展示时拼成一行
 				c.Org = strings.ReplaceAll(unescapeValue(value), ";", " · ")
@@ -128,4 +149,51 @@ func normalizeBday(v string) string {
 		return digits[:4] + "-" + digits[4:6] + "-" + digits[6:8]
 	}
 	return v
+}
+
+// parseADR 把 ADR 的分量（邮政信箱;扩展;街道;城市;省;邮编;国家）拼成一行地址。
+func parseADR(value string) string {
+	var parts []string
+	for _, part := range strings.Split(value, ";") {
+		if part = strings.TrimSpace(unescapeValue(part)); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// parsePhoto 把 PHOTO 属性归一化为 data URI：
+// vCard 4.0 的 data:image/jpeg;base64,... 原样保留；
+// 3.0 的 PHOTO;ENCODING=b;TYPE=JPEG:<base64> 转成 data URI；
+// 外部 URL（http）不抓取，返回空（避免网页加载外部资源）。
+func parsePhoto(line, value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "data:image/") {
+		return value
+	}
+	if strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
+		return ""
+	}
+	// 裸 base64：从参数里取 TYPE，默认 jpeg
+	mime := "image/jpeg"
+	head := line
+	if idx := strings.Index(line, ":"); idx >= 0 {
+		head = line[:idx]
+	}
+	for _, param := range strings.Split(head, ";") {
+		if k, v, ok := strings.Cut(param, "="); ok && strings.EqualFold(k, "TYPE") {
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "png":
+				mime = "image/png"
+			case "gif":
+				mime = "image/gif"
+			}
+		}
+	}
+	// base64 里可能混有空白，剔除
+	value = strings.Join(strings.Fields(value), "")
+	if value == "" {
+		return ""
+	}
+	return "data:" + mime + ";base64," + value
 }

@@ -217,6 +217,7 @@ func (s *Store) RestoreTrash(user, id string) error {
 	c, err := s.readLocked(user, uid)
 	if err == nil {
 		s.journalLocked(user, uid, "put", c.ETag)
+		s.historyLocked(user, uid, "restore", "web", c.Data)
 	}
 	return nil
 }

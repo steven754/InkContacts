@@ -44,7 +44,7 @@
     </div>
     <div class="grow"></div>
     <form method="post" action="{{.Base}}/import" enctype="multipart/form-data" id="importForm">
-      <input type="file" name="file" id="importFile" accept=".vcf,text/vcard" hidden>
+      <input type="file" name="file" id="importFile" accept=".vcf,.csv,text/vcard,text/csv" hidden>
       <button class="btn" type="button" onclick="document.getElementById('importFile').click()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg>
         导入
@@ -54,6 +54,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 8 5-5 5 5M12 3v12"/></svg>
       导出
     </a>
+    <a class="btn" href="{{.Base}}/export?format=csv" title="导出为 CSV（Excel 可打开）">导出 CSV</a>
   </div>
 
   {{if .Tags}}
@@ -71,6 +72,7 @@
     <input type="text" name="tag" placeholder="标签名" style="width:110px">
     <button class="btn btn-sm" type="submit" name="action" value="tag">批量打标签</button>
     <button class="btn btn-sm" type="submit" name="action" value="export">导出所选</button>
+    {{if .ShowShared}}<button class="btn btn-sm" type="submit" name="action" value="move-shared">复制到家庭共享</button>{{end}}
     <button class="btn btn-sm" type="button" onclick="clearPick()">取消选择</button>
   </div>
   {{if .Contacts}}
@@ -78,9 +80,9 @@
     {{range .Contacts}}
     <div class="contact" data-search="{{.Search}}" data-tags="{{.Tags}}" data-fav="{{if .Favorite}}1{{end}}">
       <input type="checkbox" class="pick" name="uid" value="{{.UID}}" onchange="updateBulk()" title="多选">
-      <div class="avatar c{{.Color}}">{{.Initial}}</div>
+      <a href="{{$.Base}}/contact?uid={{.UID}}" title="查看详情">{{if .HasPhoto}}<img class="avatar" style="object-fit:cover" src="{{$.Base}}/contact/photo?uid={{.UID}}" alt="">{{else}}<div class="avatar c{{.Color}}">{{.Initial}}</div>{{end}}</a>
       <div class="info">
-        <div class="fn">{{.FN}}
+        <div class="fn"><a href="{{$.Base}}/contact?uid={{.UID}}" style="color:inherit">{{.FN}}</a>{{if .Nickname}}<span style="font-weight:400;color:var(--muted);font-size:13.5px">「{{.Nickname}}」</span>{{end}}
           <button class="star-btn {{if .Favorite}}on{{end}}" type="button" title="{{if .Favorite}}取消收藏{{else}}收藏{{end}}" onclick="toggleFav('{{.UID}}')">
             <svg viewBox="0 0 24 24" fill="{{if .Favorite}}currentColor{{else}}none{{end}}" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 2.7 5.6 6.1.8-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1L3.2 9.4l6.1-.8L12 3z"/></svg>
           </button>
@@ -90,6 +92,7 @@
         <div class="meta">
           {{range .Tels}}<span>{{.}}</span>{{end}}
           {{range .Emails}}<span>{{.}}</span>{{end}}
+          {{if .Address}}<span>{{.Address}}</span>{{end}}
           {{if and (not .Tels) (not .Emails)}}<span>暂无电话与邮箱</span>{{end}}
         </div>
       </div>
@@ -120,10 +123,10 @@
       <text x="96.5" y="79" text-anchor="middle" font-size="11" fill="#fff7ea" font-family="serif" font-weight="bold">联</text>
     </svg>
     <h2>通讯录还是空的</h2>
-    <p>把手机通讯录同步过来，或导入一个 .vcf 文件，联系人就会出现在这里。</p>
+    <p>把手机通讯录同步过来，或导入 .vcf / .csv 文件，联系人就会出现在这里。</p>
     <div class="actions">
       <a class="btn btn-primary" href="{{.Base}}/sync">去同步设置</a>
-      <button class="btn" type="button" onclick="document.getElementById('importFile').click()">导入 .vcf</button>
+      <button class="btn" type="button" onclick="document.getElementById('importFile').click()">导入文件</button>
       <button class="btn" type="button" onclick="openEditor()">新建联系人</button>
     </div>
   </div>
@@ -140,11 +143,25 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
-    <form method="post" action="{{.Base}}/contact/save" id="editorForm">
+    <form method="post" action="{{.Base}}/contact/save" id="editorForm" enctype="multipart/form-data">
       <input type="hidden" name="uid" id="f-uid">
       <div class="field">
         <label for="f-fn">姓名 *</label>
         <input name="fn" id="f-fn" required autocomplete="off" placeholder="如：张三">
+      </div>
+      <div class="field">
+        <label for="f-nickname">昵称</label>
+        <input name="nickname" id="f-nickname" autocomplete="off" placeholder="如：三哥">
+      </div>
+      <div class="field">
+        <label>头像</label>
+        <div style="display:flex;gap:12px;align-items:center">
+          <img id="photoPreview" alt="" style="width:52px;height:52px;border-radius:50%;object-fit:cover;display:none">
+          <input type="file" name="photo" id="f-photo" accept="image/*" style="flex:1">
+        </div>
+        <label id="removePhotoRow" style="display:none;gap:8px;align-items:center;cursor:pointer;font-size:13.5px;color:var(--muted);margin-top:8px">
+          <input type="checkbox" name="remove_photo" id="f-remove-photo" style="width:15px;height:15px;accent-color:var(--seal)"> 删除现有头像
+        </label>
       </div>
       <div class="field">
         <label>电话</label>
@@ -159,6 +176,14 @@
       <div class="field">
         <label for="f-org">公司 / 单位</label>
         <input name="org" id="f-org" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="f-title">职位</label>
+        <input name="title" id="f-title" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="f-address">地址</label>
+        <input name="address" id="f-address" autocomplete="off" placeholder="省 市 区 街道门牌">
       </div>
       <div class="field">
         <label for="f-bday">生日</label>
@@ -261,6 +286,20 @@ function openEditor(uid){
   document.getElementById('dialogTitle').textContent = c ? '编辑联系人' : '新建联系人';
   document.getElementById('f-uid').value = c ? c.uid : '';
   document.getElementById('f-fn').value = c ? c.fn : '';
+  document.getElementById('f-nickname').value = c ? (c.nickname || '') : '';
+  document.getElementById('f-title').value = c ? (c.title || '') : '';
+  document.getElementById('f-address').value = c ? (c.address || '') : '';
+  document.getElementById('f-photo').value = '';
+  document.getElementById('f-remove-photo').checked = false;
+  var preview = document.getElementById('photoPreview');
+  if (c && c.hasPhoto) {
+    preview.src = '{{.Base}}/contact/photo?uid=' + c.uid;
+    preview.style.display = 'block';
+    document.getElementById('removePhotoRow').style.display = 'flex';
+  } else {
+    preview.style.display = 'none';
+    document.getElementById('removePhotoRow').style.display = 'none';
+  }
   document.getElementById('f-org').value = c ? (c.org || '') : '';
   document.getElementById('f-bday').value = c ? (c.bday || '') : '';
   document.getElementById('f-note').value = c ? (c.note || '') : '';
@@ -277,6 +316,16 @@ function openEditor(uid){
 }
 function closeEditor(){ document.getElementById('overlay').classList.remove('open'); }
 document.addEventListener('keydown', function(e){ if (e.key === 'Escape') closeEditor(); });
+document.getElementById('f-photo').addEventListener('change', function(){
+  if (this.files.length) {
+    var preview = document.getElementById('photoPreview');
+    preview.src = URL.createObjectURL(this.files[0]);
+    preview.style.display = 'block';
+  }
+});
+// 从详情页「编辑」跳回时自动打开编辑弹窗
+var editUID = new URLSearchParams(location.search).get('edit');
+if (editUID && byUID[editUID]) openEditor(editUID);
 </script>
 </body>
 </html>

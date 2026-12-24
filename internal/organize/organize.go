@@ -204,8 +204,18 @@ func MergeFields(group []Item, keepUID string) (vcard.Fields, []string) {
 		others = group[1:]
 	}
 	f := vcard.Fields{
-		FN: keep.Card.FN, Org: keep.Card.Org, Bday: keep.Card.Bday,
+		FN: keep.Card.FN, Nickname: keep.Card.Nickname, Org: keep.Card.Org,
+		Title: keep.Card.Title, Address: keep.Card.Address, Bday: keep.Card.Bday,
 		Note: keep.Card.Note, Favorite: keep.Card.Favorite,
+	}
+	if keep.Card.Photo == "" {
+		// 保留份没头像时，从被合并联系人里补一张
+		for _, it := range others {
+			if it.Card.Photo != "" {
+				f.Photo, f.PhotoSet = it.Card.Photo, true
+				break
+			}
+		}
 	}
 	telSeen := map[string]bool{}
 	addTel := func(tel string) {
@@ -256,6 +266,15 @@ func MergeFields(group []Item, keepUID string) (vcard.Fields, []string) {
 		}
 		if f.Bday == "" {
 			f.Bday = it.Card.Bday
+		}
+		if f.Nickname == "" {
+			f.Nickname = it.Card.Nickname
+		}
+		if f.Title == "" {
+			f.Title = it.Card.Title
+		}
+		if f.Address == "" {
+			f.Address = it.Card.Address
 		}
 		if it.Card.Favorite {
 			f.Favorite = true
