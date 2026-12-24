@@ -8,5 +8,5 @@ maintainer            = steven754
 distributor           = steven754
 desktop_uidir         = ui
 desktop_applaunchname = inkcontacts.Application
-service_port          = 18080
-checkport             = true
+service_port          = 38471
+checkport             = false

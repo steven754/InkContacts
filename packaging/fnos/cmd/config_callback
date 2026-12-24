@@ -1,2 +1,12 @@
 #!/bin/bash
+# 保存向导填写的端口到 var 目录，cmd/main 启动时读取
+mkdir -p "${TRIM_PKGVAR}"
+port="${wizard_port:-38471}"
+case "$port" in
+    ''|*[!0-9]*) port=38471 ;;
+esac
+if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+    port=38471
+fi
+printf "%s\n" "$port" > "${TRIM_PKGVAR}/port.conf"
 exit 0
