@@ -16,4 +16,11 @@ if [ -n "${wizard_admin_password:-}" ]; then
     ( umask 077; printf "%s" "${wizard_admin_password}" > "${TRIM_PKGVAR}/reset_admin_password" )
     chmod 600 "${TRIM_PKGVAR}/reset_admin_password"
 fi
+
+# 保存 IPv6 监听开关（默认关闭）：向导 switch 值归一化为 true/false 写 ipv6.conf
+ipv6="false"
+case "$(printf '%s' "${wizard_ipv6:-false}" | tr '[:upper:]' '[:lower:]')" in
+    true|1|yes|on) ipv6="true" ;;
+esac
+printf "%s\n" "$ipv6" > "${TRIM_PKGVAR}/ipv6.conf"
 exit 0

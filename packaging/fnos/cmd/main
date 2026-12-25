@@ -20,7 +20,19 @@ esac
 if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
     PORT="38471"
 fi
-CMD="INK_ADDR=:${PORT} INK_PORT=${PORT} INK_DATA='${DATA_DIR}' INK_SOCKET='${TRIM_APPDEST}/app.sock' INK_INITIAL_PASSWORD_FILE='${TRIM_PKGVAR}/initial_admin_password' INK_RESET_PASSWORD_FILE='${TRIM_PKGVAR}/reset_admin_password' exec '${TRIM_APPDEST}/inkcontacts'"
+# IPv6 监听开关：默认关闭（仅 IPv4 0.0.0.0，避免公网 IPv6 暴露）；
+# 优先级：var/ipv6.conf（向导保存）> wizard_ipv6 环境变量 > 关闭
+IPV6="false"
+if [ -r "${TRIM_PKGVAR}/ipv6.conf" ]; then
+    IPV6=$(head -n 1 "${TRIM_PKGVAR}/ipv6.conf" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+elif [ -n "${wizard_ipv6:-}" ]; then
+    IPV6=$(printf '%s' "${wizard_ipv6}" | tr '[:upper:]' '[:lower:]')
+fi
+case "$IPV6" in
+    true|1|yes|on) IPV6="true" ;;
+    *) IPV6="false" ;;
+esac
+CMD="INK_ADDR=:${PORT} INK_IPV6=${IPV6} INK_PORT=${PORT} INK_DATA='${DATA_DIR}' INK_SOCKET='${TRIM_APPDEST}/app.sock' INK_INITIAL_PASSWORD_FILE='${TRIM_PKGVAR}/initial_admin_password' INK_RESET_PASSWORD_FILE='${TRIM_PKGVAR}/reset_admin_password' exec '${TRIM_APPDEST}/inkcontacts'"
 
 log_msg() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"

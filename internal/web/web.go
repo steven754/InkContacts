@@ -59,6 +59,8 @@ type Handler struct {
 	Auth  *auth.Authenticator
 	// Port 是 CardDAV TCP 监听端口（同步设置页展示用），由 main 传入。
 	Port string
+	// IPv6 表示同步端口是否开启 IPv6 双栈监听（同步设置页展示用），由 main 传入。
+	IPv6 bool
 	// Sync 提供最近同步时间（可选）。
 	Sync SyncInfoProvider
 
@@ -542,6 +544,7 @@ func (h *Handler) renderSync(w http.ResponseWriter, r *http.Request, extra map[s
 		"Count":    len(rows),
 		"BadCount": bad,
 		"Active":   "sync",
+		"IPv6":     h.IPv6,
 		"IsAdmin":  h.Auth.IsPrimary(user),
 	}
 	switch r.URL.Query().Get("ok") {
