@@ -30,6 +30,12 @@ if [ -z "$FNPACK" ]; then
     fi
 fi
 
+# 图标 PNG 是生成物、不进仓库；干净检出（如 GitHub Actions）里没有，先生成
+if [ ! -f "$PKG_DIR/ICON.PNG" ] || [ ! -f "$PKG_DIR/ICON_256.PNG" ] || [ ! -f "$PKG_DIR/app/ui/images/icon_256.png" ]; then
+    echo "生成图标 ..."
+    python3 "$PKG_DIR/make_icon.py"
+fi
+
 mkdir -p "$DIST"
 rm -rf "$DIST/build-x86" "$DIST/build-arm"
 
