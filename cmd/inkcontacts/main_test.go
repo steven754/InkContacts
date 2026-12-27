@@ -69,8 +69,8 @@ func TestPackagingManifestAndWizard(t *testing.T) {
 	if !strings.Contains(string(manifest), "os_min_version        = 1.1.3100") {
 		t.Fatal("manifest missing os_min_version = 1.1.3100")
 	}
-	if !strings.Contains(string(manifest), "version               = 0.4.2") {
-		t.Fatal("manifest version is not 0.4.2")
+	if !strings.Contains(string(manifest), "version               = 0.4.3") {
+		t.Fatal("manifest version is not 0.4.3")
 	}
 	for _, f := range []string{"../../packaging/fnos/wizard/install", "../../packaging/fnos/wizard/config"} {
 		b, err := os.ReadFile(f)
@@ -78,10 +78,14 @@ func TestPackagingManifestAndWizard(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := string(b)
-		for _, want := range []string{`"type": "switch"`, `"field": "wizard_ipv6"`, `"initValue": "false"`, "公网 IPv6"} {
+		for _, want := range []string{`"type": "switch"`, `"field": "wizard_ipv6"`, "公网 IPv6"} {
 			if !strings.Contains(s, want) {
 				t.Fatalf("%s missing %s", f, want)
 			}
+		}
+		// 字符串 initValue "false" 在向导前端是真值，开关会渲染为开；默认关必须省略该字段。
+		if strings.Contains(s, `"initValue": "false"`) {
+			t.Fatalf("%s switch initValue \"false\" renders ON in wizard; omit it", f)
 		}
 	}
 	for _, f := range []string{"../../packaging/fnos/cmd/install_callback", "../../packaging/fnos/cmd/config_callback", "../../packaging/fnos/cmd/main"} {
