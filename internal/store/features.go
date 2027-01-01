@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,10 @@ func (s *Store) readJournalLocked(user string) []journalEntry {
 	if err != nil {
 		return nil
 	}
+	return parseJournal(data)
+}
+
+func parseJournal(data []byte) []journalEntry {
 	var out []journalEntry
 	for _, line := range strings.Split(string(data), "\n") {
 		parts := strings.Split(line, "\t")
@@ -73,6 +78,10 @@ func (s *Store) journalLocked(user, uid, op, etag string) {
 func (s *Store) CurrentSeq(user string) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.currentSeqLocked(user)
+}
+
+func (s *Store) currentSeqLocked(user string) int64 {
 	entries := s.readJournalLocked(user)
 	if len(entries) == 0 {
 		return 0
@@ -103,19 +112,13 @@ func (s *Store) ChangesSince(user string, seq int64) (changed []Contact, deleted
 		latest[e.UID] = e.Op
 	}
 	for _, uid := range order {
-		if latest[uid] == "delete" {
-			// 删除后又恢复/重建的，readLocked 成功则按变更返回
-			if c, err := s.readLocked(user, uid); err == nil {
-				changed = append(changed, c)
-			} else {
-				deleted = append(deleted, uid)
-			}
-			continue
-		}
-		if c, err := s.readLocked(user, uid); err == nil {
+		c, err := s.readLocked(user, uid)
+		if err == nil {
 			changed = append(changed, c)
-		} else {
+		} else if errors.Is(err, ErrNotFound) && latest[uid] == "delete" {
 			deleted = append(deleted, uid)
+		} else {
+			return nil, nil, 0, fmt.Errorf("读取联系人 %s 失败：%w", uid, err)
 		}
 	}
 	return changed, deleted, current, nil
@@ -184,7 +187,7 @@ func (s *Store) trashPath(user, id string) (string, error) {
 	if err := validate(user, ""); err != nil {
 		return "", err
 	}
-	if id == "" || strings.Contains(id, "/") || strings.Contains(id, "..") {
+	if id == "" || id == "." || strings.Contains(id, "/") || strings.Contains(id, "..") {
 		return "", fmt.Errorf("invalid trash id %q", id)
 	}
 	return filepath.Join(s.trashDir(user), id+".vcf"), nil
@@ -314,34 +317,71 @@ func (s *Store) CreateSnapshot(user, label string, auto bool) (Snapshot, error) 
 	return s.createSnapshotLocked(user, label, auto)
 }
 
+// 文件清单只保存在快照内部，避免列表接口返回整本通讯录的 UID。
+type snapshotManifest struct {
+	Snapshot
+	Files map[string]string `json:"files"`
+}
+
+// 备份和恢复使用同一个严格复制过程，任何一张卡片不可读都中止。
+func copyCards(src, dst string) (map[string]string, error) {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(dst, 0o755); err != nil {
+		return nil, err
+	}
+	files := make(map[string]string)
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".vcf") {
+			continue
+		}
+		uid := strings.TrimSuffix(name, ".vcf")
+		if !e.Type().IsRegular() || uid == "" || !safeName.MatchString(uid) || strings.Contains(uid, "..") {
+			return nil, fmt.Errorf("无效的联系人文件 %q", name)
+		}
+		data, err := os.ReadFile(filepath.Join(src, name))
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(dst, name), data, 0o644); err != nil {
+			return nil, err
+		}
+		files[uid] = ETagOf(data)
+	}
+	return files, nil
+}
+
 func (s *Store) createSnapshotLocked(user, label string, auto bool) (Snapshot, error) {
 	now := time.Now()
 	id := now.UTC().Format("20060102T150405.000000000Z")
-	dir := filepath.Join(s.snapshotsDir(user), id, "contacts")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	base := s.snapshotsDir(user)
+	if err := os.MkdirAll(base, 0o755); err != nil {
 		return Snapshot{}, err
 	}
-	count := 0
-	entries, err := os.ReadDir(s.contactsDir(user))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.MkdirAll(s.contactsDir(user), 0o755); err != nil {
 		return Snapshot{}, err
 	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".vcf") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(s.contactsDir(user), e.Name()))
-		if err != nil {
-			continue
-		}
-		if err := os.WriteFile(filepath.Join(dir, e.Name()), data, 0o644); err != nil {
-			return Snapshot{}, err
-		}
-		count++
+	tmp, err := os.MkdirTemp(base, ".snapshot-")
+	if err != nil {
+		return Snapshot{}, err
 	}
-	snap := Snapshot{ID: id, Label: label, Auto: auto, Count: count, Created: now}
-	meta, _ := json.MarshalIndent(snap, "", "  ")
-	if err := os.WriteFile(filepath.Join(s.snapshotsDir(user), id, "meta.json"), meta, 0o644); err != nil {
+	defer os.RemoveAll(tmp)
+	files, err := copyCards(s.contactsDir(user), filepath.Join(tmp, "contacts"))
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snap := Snapshot{ID: id, Label: label, Auto: auto, Count: len(files), Created: now}
+	meta, err := json.MarshalIndent(snapshotManifest{snap, files}, "", "  ")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "meta.json"), meta, 0o644); err != nil {
+		return Snapshot{}, err
+	}
+	if err := os.Rename(tmp, filepath.Join(base, id)); err != nil {
 		return Snapshot{}, err
 	}
 	return snap, nil
@@ -370,7 +410,7 @@ func (s *Store) ListSnapshots(user string) ([]Snapshot, error) {
 			continue
 		}
 		var snap Snapshot
-		if json.Unmarshal(data, &snap) == nil {
+		if json.Unmarshal(data, &snap) == nil && snap.ID == e.Name() {
 			out = append(out, snap)
 		}
 	}
@@ -382,7 +422,7 @@ func (s *Store) snapshotDir(user, id string) (string, error) {
 	if err := validate(user, ""); err != nil {
 		return "", err
 	}
-	if id == "" || strings.Contains(id, "/") || strings.Contains(id, "..") {
+	if id == "" || id == "." || strings.Contains(id, "/") || strings.Contains(id, "..") {
 		return "", fmt.Errorf("invalid snapshot id %q", id)
 	}
 	return filepath.Join(s.snapshotsDir(user), id), nil
@@ -397,54 +437,100 @@ func (s *Store) RestoreSnapshot(user, id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	srcDir := filepath.Join(dir, "contacts")
-	if _, err := os.Stat(srcDir); errors.Is(err, os.ErrNotExist) {
+	data, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if errors.Is(err, os.ErrNotExist) {
 		return ErrNotFound
-	} else if err != nil {
-		return err
 	}
-	if _, err := s.createSnapshotLocked(user, "恢复前自动备份", false); err != nil {
-		return err
-	}
-	// 当前联系人集合与快照集合做差，写墓碑
-	current := map[string]bool{}
-	if entries, err := os.ReadDir(s.contactsDir(user)); err == nil {
-		for _, e := range entries {
-			if strings.HasSuffix(e.Name(), ".vcf") {
-				current[strings.TrimSuffix(e.Name(), ".vcf")] = true
-			}
-		}
-	}
-	if err := os.RemoveAll(s.contactsDir(user)); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(s.contactsDir(user), 0o755); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(srcDir)
 	if err != nil {
 		return err
 	}
-	restored := map[string]bool{}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".vcf") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(srcDir, e.Name()))
-		if err != nil {
-			continue
-		}
-		if err := os.WriteFile(filepath.Join(s.contactsDir(user), e.Name()), data, 0o644); err != nil {
-			return err
-		}
-		uid := strings.TrimSuffix(e.Name(), ".vcf")
-		restored[uid] = true
-		s.journalLocked(user, uid, "put", ETagOf(data))
+	meta := snapshotManifest{Snapshot: Snapshot{Count: -1}}
+	if err := json.Unmarshal(data, &meta); err != nil || meta.ID != id || meta.Count < 0 {
+		return errors.New("快照元数据不完整，未恢复")
 	}
-	for uid := range current {
-		if !restored[uid] {
-			s.journalLocked(user, uid, "delete", "")
+	stage, err := os.MkdirTemp(filepath.Dir(s.contactsDir(user)), ".restore-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	next := filepath.Join(stage, "contacts")
+	files, err := copyCards(filepath.Join(dir, "contacts"), next)
+	if err != nil {
+		return err
+	}
+	// 旧快照只有数量，新快照还必须逐张匹配 UID 和内容。
+	if len(files) != meta.Count || (meta.Files != nil && len(meta.Files) != meta.Count) {
+		return fmt.Errorf("快照不完整，预期 %d 个联系人，读到 %d 个，未恢复", meta.Count, len(files))
+	}
+	if meta.Files != nil {
+		for uid, etag := range files {
+			if meta.Files[uid] != etag {
+				return fmt.Errorf("快照文件 %s.vcf 校验失败，未恢复", uid)
+			}
 		}
+	}
+	before, err := s.createSnapshotLocked(user, "恢复前自动备份", false)
+	if err != nil {
+		return err
+	}
+	old, err := os.ReadDir(filepath.Join(s.snapshotsDir(user), before.ID, "contacts"))
+	if err != nil {
+		return err
+	}
+	journal, err := os.ReadFile(s.journalPath(user))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var seq int64
+	if entries := parseJournal(journal); len(entries) > 0 {
+		seq = entries[len(entries)-1].Seq
+	}
+	buf := bytes.NewBuffer(journal)
+	if len(journal) > 0 && journal[len(journal)-1] != '\n' {
+		buf.WriteByte('\n')
+	}
+	for uid, etag := range files {
+		seq++
+		fmt.Fprintf(buf, "%d\t%s\tput\t%s\n", seq, uid, etag)
+	}
+	for _, e := range old {
+		uid := strings.TrimSuffix(e.Name(), ".vcf")
+		if _, ok := files[uid]; !ok {
+			seq++
+			fmt.Fprintf(buf, "%d\t%s\tdelete\t\n", seq, uid)
+		}
+	}
+	newLog := filepath.Join(stage, "journal.log")
+	if err := os.WriteFile(newLog, buf.Bytes(), 0o644); err != nil {
+		return err
+	}
+	return s.installRestoreLocked(user, next, newLog, before.ID)
+}
+
+// 新通讯录和日志都已写完，持锁切换。旧目录独立于暂存区，回退失败也不得清理。
+func (s *Store) installRestoreLocked(user, next, newLog, backupID string) error {
+	live := s.contactsDir(user)
+	old := filepath.Join(filepath.Dir(live), ".before-"+backupID)
+	if err := os.Rename(live, old); err != nil {
+		return err
+	}
+	rollback := func(cause error) error {
+		if err := os.Rename(old, live); err != nil {
+			return fmt.Errorf("恢复失败：%v，旧目录回退失败，已保留备份 %s：%w", cause, backupID, err)
+		}
+		return cause
+	}
+	if err := os.Rename(next, live); err != nil {
+		return rollback(err)
+	}
+	if err := os.Rename(newLog, s.journalPath(user)); err != nil {
+		if moveErr := os.Rename(live, next); moveErr != nil {
+			return fmt.Errorf("同步日志切换失败：%v，回退失败，已保留备份 %s：%w", err, backupID, moveErr)
+		}
+		return rollback(err)
+	}
+	if err := os.RemoveAll(old); err != nil {
+		log.Printf("store: 恢复完成，清理旧目录失败: %v", err)
 	}
 	return nil
 }

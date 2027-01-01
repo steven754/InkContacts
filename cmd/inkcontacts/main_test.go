@@ -3,6 +3,7 @@ package main
 import (
 	"net"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -60,6 +61,18 @@ func TestParseBool(t *testing.T) {
 	}
 }
 
+// build.sh 从 manifest 取版本，检查唯一的三段式版本声明。
+func TestPackagingVersion(t *testing.T) {
+	manifest, err := os.ReadFile("../../packaging/fnos/manifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := regexp.MustCompile(`(?m)^version[ \t]*=[ \t]*(.*)$`).FindAllSubmatch(manifest, -1)
+	if len(versions) != 1 || !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).Match(versions[0][1]) {
+		t.Fatal("manifest must have exactly one version in x.y.z format")
+	}
+}
+
 // TestPackagingManifestAndWizard 校验审核两项在打包文件中的声明。
 func TestPackagingManifestAndWizard(t *testing.T) {
 	manifest, err := os.ReadFile("../../packaging/fnos/manifest")
@@ -68,9 +81,6 @@ func TestPackagingManifestAndWizard(t *testing.T) {
 	}
 	if !strings.Contains(string(manifest), "os_min_version        = 1.1.3100") {
 		t.Fatal("manifest missing os_min_version = 1.1.3100")
-	}
-	if !strings.Contains(string(manifest), "version               = 0.4.3") {
-		t.Fatal("manifest version is not 0.4.3")
 	}
 	for _, f := range []string{"../../packaging/fnos/wizard/install", "../../packaging/fnos/wizard/config"} {
 		b, err := os.ReadFile(f)

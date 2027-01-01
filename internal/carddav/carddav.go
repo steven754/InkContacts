@@ -220,8 +220,8 @@ func (h *Handler) bookOwner(w http.ResponseWriter, user, book string, write bool
 }
 
 // syncToken 生成增量同步令牌（载荷为变更日志序号）。
-func (h *Handler) syncToken(owner string) string {
-	return "http://inkcontacts/ns/sync/" + strconv.FormatInt(h.Store.CurrentSeq(owner), 10)
+func syncToken(seq int64) string {
+	return "http://inkcontacts/ns/sync/" + strconv.FormatInt(seq, 10)
 }
 
 var syncTokenRe = regexp.MustCompile(`<[^>]*sync-token[^>]*>([^<]*)</`)
@@ -254,9 +254,21 @@ func (h *Handler) handleHome(w http.ResponseWriter, r *http.Request, user string
 			Props: `<D:resourcetype><D:collection/></D:resourcetype><D:displayname>Address Books</D:displayname>`,
 		}}
 		if depth(r) != "0" {
-			resps = append(resps, h.collectionResponse(user, user, "default"))
+			books := []string{"default"}
 			if h.Auth.SharedPerm(user) != "" {
-				resps = append(resps, h.collectionResponse(user, store.SharedUser, "shared"))
+				books = append(books, "shared")
+			}
+			for _, book := range books {
+				owner := user
+				if book == "shared" {
+					owner = store.SharedUser
+				}
+				contacts, seq, err := h.Store.ListWithSeq(owner)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				resps = append(resps, collectionResponse(user, book, contacts, seq))
 			}
 		}
 		writeMultistatus(w, resps)
@@ -265,8 +277,8 @@ func (h *Handler) handleHome(w http.ResponseWriter, r *http.Request, user string
 	}
 }
 
-func (h *Handler) collectionResponse(user, owner, book string) response {
-	ctag, _ := h.Store.CTag(owner)
+func collectionResponse(user, book string, contacts []store.Contact, seq int64) response {
+	ctag := store.CTagOf(contacts)
 	name := "墨联通讯录"
 	if book == "shared" {
 		name = "家庭共享通讯录"
@@ -276,7 +288,7 @@ func (h *Handler) collectionResponse(user, owner, book string) response {
 		Props: `<D:resourcetype><D:collection/><C:addressbook/></D:resourcetype>` +
 			`<D:displayname>` + name + `</D:displayname>` +
 			`<CS:getctag>` + esc(ctag) + `</CS:getctag>` +
-			`<D:sync-token>` + esc(h.syncToken(owner)) + `</D:sync-token>` +
+			`<D:sync-token>` + esc(syncToken(seq)) + `</D:sync-token>` +
 			`<C:supported-address-data><C:address-data-type content-type="text/vcard" version="3.0"/><C:address-data-type content-type="text/vcard" version="4.0"/></C:supported-address-data>`,
 	}
 }
@@ -287,13 +299,13 @@ func (h *Handler) handleCollection(w http.ResponseWriter, r *http.Request, user,
 		w.Header().Set("Allow", "OPTIONS, PROPFIND, REPORT")
 		w.WriteHeader(http.StatusOK)
 	case "PROPFIND":
-		resps := []response{h.collectionResponse(user, owner, book)}
+		contacts, seq, err := h.Store.ListWithSeq(owner)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		resps := []response{collectionResponse(user, book, contacts, seq)}
 		if depth(r) != "0" {
-			contacts, err := h.Store.List(owner)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
 			for _, c := range contacts {
 				resps = append(resps, contactResponse(user, book, c, false))
 			}
@@ -316,7 +328,7 @@ func (h *Handler) handleReport(w http.ResponseWriter, r *http.Request, user, own
 
 	if isSync {
 		if seq := parseSyncToken(string(body)); seq >= 0 && seq <= h.Store.CurrentSeq(owner) {
-			changed, deleted, _, err := h.Store.ChangesSince(owner, seq)
+			changed, deleted, current, err := h.Store.ChangesSince(owner, seq)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -331,13 +343,13 @@ func (h *Handler) handleReport(w http.ResponseWriter, r *http.Request, user, own
 					NotFound: true,
 				})
 			}
-			extra := `<D:sync-token>` + esc(h.syncToken(owner)) + `</D:sync-token>`
+			extra := `<D:sync-token>` + esc(syncToken(current)) + `</D:sync-token>`
 			writeMultistatusExtra(w, resps, extra)
 			return
 		}
 	}
 
-	contacts, err := h.Store.List(owner)
+	contacts, current, err := h.Store.ListWithSeq(owner)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -348,7 +360,7 @@ func (h *Handler) handleReport(w http.ResponseWriter, r *http.Request, user, own
 	}
 	extra := ""
 	if isSync {
-		extra = `<D:sync-token>` + esc(h.syncToken(owner)) + `</D:sync-token>`
+		extra = `<D:sync-token>` + esc(syncToken(current)) + `</D:sync-token>`
 	}
 	writeMultistatusExtra(w, resps, extra)
 }
@@ -400,24 +412,29 @@ func (h *Handler) handleContact(w http.ResponseWriter, r *http.Request, user, ow
 	case http.MethodPut:
 		h.putContact(w, r, owner, uid)
 	case http.MethodDelete:
-		// 批量删除保护：短时间内删太多则拦截（共享通讯录同样保护，告警记在操作者名下）
-		if contacts, err := h.Store.List(owner); err == nil {
-			exists := false
-			for _, c := range contacts {
-				if c.UID == uid {
-					exists = true
-				}
+		// 先排除过期请求，避免消耗批量删除限额。写入时在存储锁内再校验一次。
+		accept := writeCondition(r)
+		contacts, err := h.Store.List(owner)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, c := range contacts {
+			if c.UID != uid {
+				continue
 			}
-			if exists && !h.checkDelete(user, len(contacts)) {
+			if !accept(c.ETag) {
+				http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+				return
+			}
+			if !h.checkDelete(user, len(contacts)) {
 				http.Error(w, "bulk delete blocked by InkContacts protection; see web UI alert", http.StatusForbidden)
 				return
 			}
+			break
 		}
-		if err := h.Store.DeleteWithSource(owner, uid, "carddav"); errors.Is(err, store.ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		} else if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		if err := h.Store.DeleteIf(owner, uid, "carddav", accept); err != nil {
+			writeError(w, r, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -426,34 +443,43 @@ func (h *Handler) handleContact(w http.ResponseWriter, r *http.Request, user, ow
 	}
 }
 
-func (h *Handler) putContact(w http.ResponseWriter, r *http.Request, owner, uid string) {
-	existing, err := h.Store.Get(owner, uid)
-	exists := err == nil
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+func writeCondition(r *http.Request) store.Condition {
+	match := strings.TrimSpace(r.Header.Get("If-Match"))
+	none := strings.TrimSpace(r.Header.Get("If-None-Match"))
+	return func(etag string) bool {
+		if match != "" && (etag == "" || (match != "*" && !etagMatches(match, etag))) {
+			return false
+		}
+		return none == "" || etag == "" || (none != "*" && !etagMatches(none, etag))
+	}
+}
+
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, store.ErrPrecondition):
+		http.Error(w, err.Error(), http.StatusPreconditionFailed)
+	default:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
 	}
-	// 前置条件校验（RFC 4918 §10.4）：不满足返回 412。
-	if v := r.Header.Get("If-None-Match"); v != "" {
-		if (v == "*" && exists) || (exists && etagMatches(v, existing.ETag)) {
-			http.Error(w, "precondition failed", http.StatusPreconditionFailed)
-			return
-		}
-	}
-	if v := r.Header.Get("If-Match"); v != "" {
-		if !exists || (v != "*" && !etagMatches(v, existing.ETag)) {
-			http.Error(w, "precondition failed", http.StatusPreconditionFailed)
-			return
-		}
-	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+}
+
+const maxCardBytes = 10 << 20
+
+func (h *Handler) putContact(w http.ResponseWriter, r *http.Request, owner, uid string) {
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxCardBytes+1))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	c, err := h.Store.PutWithSource(owner, uid, data, "carddav")
+	if len(data) > maxCardBytes {
+		http.Error(w, "vCard exceeds 10 MiB", http.StatusRequestEntityTooLarge)
+		return
+	}
+	c, exists, err := h.Store.PutIf(owner, uid, data, "carddav", writeCondition(r))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeError(w, r, err)
 		return
 	}
 	w.Header().Set("ETag", c.ETag)

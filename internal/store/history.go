@@ -125,17 +125,28 @@ func extractFN(data []byte) string {
 // PutWithSource 同 Put，并记录修改历史（来源 web/carddav/import 等）。
 // 联系人此前不存在记 create，存在记 update；source=import 时记 import。
 func (s *Store) PutWithSource(user, uid string, data []byte, source string) (Contact, error) {
+	c, _, err := s.PutIf(user, uid, data, source, nil)
+	return c, err
+}
+
+// PutIf 保证条件校验、写入和历史记录顺序一致，第二个返回值表示替换了原联系人。
+func (s *Store) PutIf(user, uid string, data []byte, source string, accept Condition) (Contact, bool, error) {
 	if err := validate(user, uid); err != nil {
-		return Contact{}, err
+		return Contact{}, false, err
 	}
 	s.mu.Lock()
-	_, statErr := os.Stat(s.path(user, uid))
-	existed := statErr == nil
-	s.mu.Unlock()
-
-	c, err := s.Put(user, uid, data)
+	defer s.mu.Unlock()
+	old, err := s.readLocked(user, uid)
+	existed := err == nil
+	if err != nil && err != ErrNotFound {
+		return Contact{}, false, err
+	}
+	if accept != nil && !accept(old.ETag) {
+		return Contact{}, false, ErrPrecondition
+	}
+	c, err := s.putLocked(user, uid, data)
 	if err != nil {
-		return c, err
+		return c, false, err
 	}
 	op := "update"
 	if !existed {
@@ -144,23 +155,34 @@ func (s *Store) PutWithSource(user, uid string, data []byte, source string) (Con
 	if source == "import" {
 		op = "import"
 	}
-	s.mu.Lock()
 	s.historyLocked(user, uid, op, source, data)
-	s.mu.Unlock()
-	return c, nil
+	return c, existed, nil
 }
 
 // DeleteWithSource 同 Delete（进回收站），并记录修改历史。
 func (s *Store) DeleteWithSource(user, uid, source string) error {
-	var data []byte
-	if c, err := s.Get(user, uid); err == nil {
-		data = c.Data
-	}
-	if err := s.Delete(user, uid); err != nil {
+	return s.DeleteIf(user, uid, source, nil)
+}
+
+func (s *Store) DeleteIf(user, uid, source string, accept Condition) error {
+	if err := validate(user, uid); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.historyLocked(user, uid, "delete", source, data)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	c, err := s.readLocked(user, uid)
+	if err != nil && err != ErrNotFound {
+		return err
+	}
+	if accept != nil && !accept(c.ETag) {
+		return ErrPrecondition
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.deleteLocked(user, uid); err != nil {
+		return err
+	}
+	s.historyLocked(user, uid, "delete", source, c.Data)
 	return nil
 }

@@ -22,6 +22,10 @@ import (
 )
 
 var ErrNotFound = errors.New("contact not found")
+var ErrPrecondition = errors.New("precondition failed")
+
+// Condition 在写锁内检查当前 ETag，空串表示联系人不存在。检查不得调用 Store。
+type Condition func(etag string) bool
 
 var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
@@ -85,6 +89,24 @@ func (s *Store) List(user string) ([]Contact, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.listLocked(user)
+}
+
+// ListWithSeq 返回同一时刻的全量联系人和同步序号。
+func (s *Store) ListWithSeq(user string) ([]Contact, int64, error) {
+	if err := validate(user, ""); err != nil {
+		return nil, 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	contacts, err := s.listLocked(user)
+	if err != nil {
+		return nil, 0, err
+	}
+	return contacts, s.currentSeqLocked(user), nil
+}
+
+func (s *Store) listLocked(user string) ([]Contact, error) {
 	entries, err := os.ReadDir(s.contactsDir(user))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -100,7 +122,7 @@ func (s *Store) List(user string) ([]Contact, error) {
 		uid := strings.TrimSuffix(e.Name(), ".vcf")
 		c, err := s.readLocked(user, uid)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		out = append(out, c)
 	}
@@ -141,6 +163,10 @@ func (s *Store) Put(user, uid string, data []byte) (Contact, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.putLocked(user, uid, data)
+}
+
+func (s *Store) putLocked(user, uid string, data []byte) (Contact, error) {
 	if err := os.MkdirAll(s.contactsDir(user), 0o755); err != nil {
 		return Contact{}, err
 	}
@@ -166,6 +192,10 @@ func (s *Store) Delete(user, uid string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.deleteLocked(user, uid)
+}
+
+func (s *Store) deleteLocked(user, uid string) error {
 	src := s.path(user, uid)
 	if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
 		return ErrNotFound
@@ -190,11 +220,15 @@ func (s *Store) CTag(user string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return CTagOf(contacts), nil
+}
+
+func CTagOf(contacts []Contact) string {
 	h := sha256.New()
 	for _, c := range contacts {
 		fmt.Fprintf(h, "%s %s\n", c.UID, c.ETag)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // EnsureUserDir 建好用户数据目录（管理员新建账号后立即可用）。
