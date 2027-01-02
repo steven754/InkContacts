@@ -157,6 +157,12 @@ func TestBulkTagFavoritePinyinBirthday(t *testing.T) {
 	if !strings.Contains(body, "zs") || !strings.Contains(body, "未来 30 天生日") || !strings.Contains(body, "家人") {
 		t.Fatal("首页应含拼音首字母、生日提醒与标签筛选")
 	}
+	// 批量选择：全选/反选/取消选择常驻可见（不勾选时也能用）
+	for _, want := range []string{`id="pickAll"`, "全选", "反选", "取消选择", "function selectAll", "function invertPick", "function visiblePicks"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("首页应含批量选择控件 %q", want)
+		}
+	}
 	// 批量导出所选
 	_, body = webDo(t, srv, "admin", "secret", http.MethodPost, "/bulk",
 		url.Values{"action": {"export"}, "uid": {"zs"}})

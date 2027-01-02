@@ -66,6 +66,16 @@
   {{end}}
 
   <form method="post" action="{{.Base}}/bulk" id="bulkForm">
+  {{if .Contacts}}
+  <div class="select-bar">
+    <label class="select-all" title="只选择当前搜索/标签筛选后可见的联系人">
+      <input type="checkbox" id="pickAll" onchange="selectAll(this.checked)"> 全选
+    </label>
+    <button class="btn btn-sm" type="button" onclick="invertPick()" title="只反选当前搜索/标签筛选后可见的联系人">反选</button>
+    <button class="btn btn-sm" type="button" onclick="clearPick()">取消选择</button>
+    <span class="select-count">已选 <strong id="selectCount">0</strong> 位</span>
+  </div>
+  {{end}}
   <div class="bulk-bar" id="bulkBar">
     <span>已选 <strong id="bulkCount">0</strong> 位</span>
     <button class="btn btn-sm" type="submit" name="action" value="delete" onclick="return confirm('批量删除所选联系人？删除后进回收站，手机端也会同步删除。')">批量删除</button>
@@ -233,6 +243,7 @@ function applyFilter(){
   });
   var nr = document.getElementById('noResult');
   if (nr) nr.style.display = visible ? 'none' : 'block';
+  updateBulk();
 }
 var searchInput = document.getElementById('search');
 if (searchInput) searchInput.addEventListener('input', applyFilter);
@@ -244,10 +255,34 @@ document.querySelectorAll('#tagFilter .tag-chip').forEach(function(chip){
     applyFilter();
   });
 });
+function visiblePicks(){
+  return Array.prototype.filter.call(document.querySelectorAll('.pick'), function(c){
+    var row = c.closest('.contact');
+    return !row || row.style.display !== 'none';
+  });
+}
 function updateBulk(){
   var n = document.querySelectorAll('.pick:checked').length;
   document.getElementById('bulkCount').textContent = n;
+  var selectCount = document.getElementById('selectCount');
+  if (selectCount) selectCount.textContent = n;
   document.getElementById('bulkBar').classList.toggle('show', n > 0);
+  var pickAll = document.getElementById('pickAll');
+  if (pickAll) {
+    var visible = visiblePicks();
+    var visibleChecked = visible.filter(function(c){ return c.checked; }).length;
+    pickAll.checked = visible.length > 0 && visibleChecked === visible.length;
+    pickAll.indeterminate = visibleChecked > 0 && visibleChecked < visible.length;
+    pickAll.disabled = visible.length === 0;
+  }
+}
+function selectAll(checked){
+  visiblePicks().forEach(function(c){ c.checked = checked; });
+  updateBulk();
+}
+function invertPick(){
+  visiblePicks().forEach(function(c){ c.checked = !c.checked; });
+  updateBulk();
 }
 function clearPick(){
   document.querySelectorAll('.pick:checked').forEach(function(c){ c.checked = false; });
